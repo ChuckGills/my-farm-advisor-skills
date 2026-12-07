@@ -320,8 +320,12 @@ separate essay.
 The example field is `osm-1539433115` (453 acres, Kossuth County, Iowa) across
 2021–2025: soy, corn, soy, corn, soy. The five committed dashboards are in
 [`eda/assignment-3-storylines/images/`](eda/assignment-3-storylines/images/),
-with the event and season tables beside them. NDVI is Sentinel-2 only; the
-21-day gap rule, the SCL mask, and the 10–30 °C GDD cap are documented in
+with the event and season tables beside them. The 2022 corn prototype:
+
+![2022 corn field-season dashboard](eda/assignment-3-storylines/images/osm-1539433115_2022.png)
+
+NDVI is Sentinel-2 only; the 21-day gap rule, the SCL mask, and the 10–30 °C
+GDD cap are documented in
 [`PROVENANCE.md`](eda/assignment-3-storylines/PROVENANCE.md).
 
 ```bash
