@@ -1,0 +1,90 @@
+year,event_type,start,end,days,value,unit,panel,label,detail
+2021,frost,2021-04-01,2021-10-31,11,-6.0,°C min,temperature,"11 frost nights at or below 0 °C, coldest -6.0 °C",
+2021,ndvi_gap,2021-04-01,2021-05-26,55,,,ndvi,No clear scene for 55 days to 26 May,"Sentinel sampling gap, not a measured decline."
+2021,dry_spell,2021-04-10,2021-04-24,15,15.0,days,precipitation,15 dry days from 10 Apr (< 1 mm/day),Length threshold 14 days.
+2021,heat_spell,2021-06-05,2021-06-05,1,,,temperature,Hot day 35 °C on 05 Jun,
+2021,ndvi_gap,2021-06-05,2021-07-20,45,,,ndvi,No clear scene for 45 days to 20 Jul,"Sentinel sampling gap, not a measured decline."
+2021,ndvi_jump,2021-06-05,2021-07-20,45,0.56,NDVI change,ndvi,NDVI rose 0.56 between 05 Jun and 20 Jul,Fastest canopy increase between two clear scenes.
+2021,heat_spell,2021-06-10,2021-06-10,1,,,temperature,Hot day 36 °C on 10 Jun,
+2021,heat_spell,2021-06-13,2021-06-13,1,,,temperature,Hot day 36 °C on 13 Jun,
+2021,heat_peak,2021-06-17,2021-06-17,1,38.5,°C max,temperature,Peak heat 38.5 °C on 17 Jun,
+2021,heat_spell,2021-06-17,2021-06-17,1,,,temperature,Hot day 38 °C on 17 Jun,
+2021,heat_spell,2021-07-05,2021-07-05,1,,,temperature,Hot day 37 °C on 05 Jul,
+2021,ndvi_gap,2021-07-20,2021-08-22,33,,,ndvi,No clear scene for 33 days to 22 Aug,"Sentinel sampling gap, not a measured decline."
+2021,heat_spell,2021-07-23,2021-07-23,1,,,temperature,Hot day 36 °C on 23 Jul,
+2021,heat_spell,2021-07-27,2021-07-28,2,,,temperature,Hot day 37 °C on 27 Jul,
+2021,gdd_pace,2021-08-01,2021-08-01,1,60.0,GDD vs 5-yr mean,gdd,60 GDD ahead of the 5-yr mean,"At 01 Aug: season to date 1128, 5-year mean 1068; anomaly threshold ±100 GDD."
+2021,ndvi_peak,2021-08-22,2021-08-22,1,0.87,NDVI,ndvi,NDVI peak 0.87 on 22 Aug,Highest field-mean NDVI of the season.
+2021,wet_spell,2021-08-25,2021-08-27,3,52.8,mm / 3 days,precipitation,53 mm over three days ending 27 Aug,
+2021,heavy_rain,2021-08-27,2021-08-27,1,34.9,mm,precipitation,35 mm in one day on 27 Aug,2 day(s) at or above 25 mm.
+2021,ndvi_dip,2021-09-01,2021-10-26,55,-0.68,NDVI change,ndvi,NDVI fell 0.68 by 26 Oct (0.83 to 0.15),Largest mid-season drop between two clear scenes.
+2021,ndvi_gap,2021-09-01,2021-10-26,55,,,ndvi,No clear scene for 55 days to 26 Oct,"Sentinel sampling gap, not a measured decline."
+2022,frost,2022-04-01,2022-10-26,26,-6.5,°C min,temperature,"26 frost nights at or below 0 °C, coldest -6.5 °C",
+2022,ndvi_gap,2022-04-21,2022-05-16,25,,,ndvi,No clear scene for 25 days to 16 May,"Sentinel sampling gap, not a measured decline."
+2022,ndvi_gap,2022-05-16,2022-06-20,35,,,ndvi,No clear scene for 35 days to 20 Jun,"Sentinel sampling gap, not a measured decline."
+2022,ndvi_gap,2022-06-20,2022-07-20,30,,,ndvi,No clear scene for 30 days to 20 Jul,"Sentinel sampling gap, not a measured decline."
+2022,ndvi_jump,2022-06-20,2022-07-20,30,0.28,NDVI change,ndvi,NDVI rose 0.28 between 20 Jun and 20 Jul,Fastest canopy increase between two clear scenes.
+2022,heat_spell,2022-07-18,2022-07-19,2,,,temperature,Hot day 36 °C on 18 Jul,
+2022,heat_spell,2022-07-22,2022-07-23,2,,,temperature,Hot day 36 °C on 22 Jul,
+2022,gdd_pace,2022-08-01,2022-08-01,1,21.0,GDD vs 5-yr mean,gdd,21 GDD ahead of the 5-yr mean,"At 01 Aug: season to date 1089, 5-year mean 1068; anomaly threshold ±100 GDD."
+2022,heat_peak,2022-08-02,2022-08-02,1,38.8,°C max,temperature,Peak heat 38.8 °C on 02 Aug,
+2022,heat_spell,2022-08-02,2022-08-03,2,,,temperature,Hot day 39 °C on 02 Aug,
+2022,ndvi_gap,2022-08-04,2022-09-08,35,,,ndvi,No clear scene for 35 days to 08 Sep,"Sentinel sampling gap, not a measured decline."
+2022,ndvi_peak,2022-08-04,2022-08-04,1,0.63,NDVI,ndvi,NDVI peak 0.63 on 04 Aug,Highest field-mean NDVI of the season.
+2022,heat_spell,2022-08-05,2022-08-06,2,,,temperature,Hot day 35 °C on 05 Aug,
+2022,heavy_rain,2022-08-06,2022-08-06,1,34.5,mm,precipitation,34 mm in one day on 06 Aug,2 day(s) at or above 25 mm.
+2022,ndvi_dip,2022-09-08,2022-10-23,45,-0.5,NDVI change,ndvi,NDVI fell 0.50 by 23 Oct (0.62 to 0.11),Largest mid-season drop between two clear scenes.
+2022,ndvi_gap,2022-09-08,2022-10-23,45,,,ndvi,No clear scene for 45 days to 23 Oct,"Sentinel sampling gap, not a measured decline."
+2022,heat_spell,2022-09-20,2022-09-20,1,,,temperature,Hot day 37 °C on 20 Sep,
+2023,frost,2023-04-01,2023-10-31,18,-5.8,°C min,temperature,"18 frost nights at or below 0 °C, coldest -5.8 °C",
+2023,ndvi_gap,2023-04-06,2023-05-04,28,,,ndvi,No clear scene for 28 days to 04 May,"Sentinel sampling gap, not a measured decline."
+2023,ndvi_gap,2023-05-04,2023-06-20,47,,,ndvi,No clear scene for 47 days to 20 Jun,"Sentinel sampling gap, not a measured decline."
+2023,wet_spell,2023-05-11,2023-05-13,3,61.1,mm / 3 days,precipitation,61 mm over three days ending 13 May,
+2023,dry_spell,2023-05-15,2023-05-28,14,14.0,days,precipitation,14 dry days from 15 May (< 1 mm/day),Length threshold 14 days.
+2023,ndvi_jump,2023-06-20,2023-07-10,20,0.27,NDVI change,ndvi,NDVI rose 0.27 between 20 Jun and 10 Jul,Fastest canopy increase between two clear scenes.
+2023,ndvi_gap,2023-07-10,2023-08-22,43,,,ndvi,No clear scene for 43 days to 22 Aug,"Sentinel sampling gap, not a measured decline."
+2023,heat_spell,2023-07-25,2023-07-28,4,,,temperature,4 day(s) at or above 35 °C from 25 Jul,
+2023,gdd_pace,2023-08-01,2023-08-01,1,47.0,GDD vs 5-yr mean,gdd,47 GDD ahead of the 5-yr mean,"At 01 Aug: season to date 1115, 5-year mean 1068; anomaly threshold ±100 GDD."
+2023,heat_spell,2023-08-19,2023-08-19,1,,,temperature,Hot day 37 °C on 19 Aug,
+2023,heat_spell,2023-08-21,2023-08-24,4,,,temperature,4 day(s) at or above 35 °C from 21 Aug,
+2023,ndvi_dip,2023-08-22,2023-09-08,17,-0.23,NDVI change,ndvi,NDVI fell 0.23 by 08 Sep (0.63 to 0.40),Largest mid-season drop between two clear scenes.
+2023,ndvi_peak,2023-08-22,2023-08-22,1,0.63,NDVI,ndvi,NDVI peak 0.63 on 22 Aug,Highest field-mean NDVI of the season.
+2023,heat_peak,2023-08-23,2023-08-23,1,40.2,°C max,temperature,Peak heat 40.2 °C on 23 Aug,
+2023,dry_spell,2023-08-26,2023-09-09,15,15.0,days,precipitation,15 dry days from 26 Aug (< 1 mm/day),Length threshold 14 days.
+2023,heat_spell,2023-09-02,2023-09-04,3,,,temperature,3 day(s) at or above 35 °C from 02 Sep,
+2023,ndvi_gap,2023-09-08,2023-10-21,43,,,ndvi,No clear scene for 43 days to 21 Oct,"Sentinel sampling gap, not a measured decline."
+2023,wet_spell,2023-10-11,2023-10-13,3,62.0,mm / 3 days,precipitation,62 mm over three days ending 13 Oct,
+2023,heavy_rain,2023-10-12,2023-10-12,1,38.1,mm,precipitation,38 mm in one day on 12 Oct,5 day(s) at or above 25 mm.
+2024,frost,2024-04-03,2024-10-16,7,-2.9,°C min,temperature,"7 frost nights at or below 0 °C, coldest -2.9 °C",
+2024,ndvi_gap,2024-04-15,2024-05-18,33,,,ndvi,No clear scene for 33 days to 18 May,"Sentinel sampling gap, not a measured decline."
+2024,ndvi_gap,2024-05-18,2024-06-14,27,,,ndvi,No clear scene for 27 days to 14 Jun,"Sentinel sampling gap, not a measured decline."
+2024,wet_spell,2024-05-19,2024-05-21,3,63.1,mm / 3 days,precipitation,63 mm over three days ending 21 May,
+2024,heavy_rain,2024-05-21,2024-05-21,1,57.8,mm,precipitation,58 mm in one day on 21 May,7 day(s) at or above 25 mm.
+2024,ndvi_gap,2024-06-14,2024-07-12,28,,,ndvi,No clear scene for 28 days to 12 Jul,"Sentinel sampling gap, not a measured decline."
+2024,ndvi_jump,2024-06-14,2024-07-12,28,0.29,NDVI change,ndvi,NDVI rose 0.29 between 14 Jun and 12 Jul,Fastest canopy increase between two clear scenes.
+2024,wet_spell,2024-06-20,2024-06-22,3,78.6,mm / 3 days,precipitation,79 mm over three days ending 22 Jun,
+2024,ndvi_gap,2024-07-12,2024-08-03,22,,,ndvi,No clear scene for 22 days to 03 Aug,"Sentinel sampling gap, not a measured decline."
+2024,gdd_pace,2024-07-31,2024-07-31,1,-91.0,GDD vs 5-yr mean,gdd,91 GDD behind the 5-yr mean,"At 31 Jul: season to date 977, 5-year mean 1068; anomaly threshold ±100 GDD."
+2024,ndvi_gap,2024-08-03,2024-09-02,30,,,ndvi,No clear scene for 30 days to 02 Sep,"Sentinel sampling gap, not a measured decline."
+2024,heat_peak,2024-08-26,2024-08-26,1,36.1,°C max,temperature,Peak heat 36.1 °C on 26 Aug,
+2024,heat_spell,2024-08-26,2024-08-26,1,,,temperature,Hot day 36 °C on 26 Aug,
+2024,ndvi_dip,2024-09-02,2024-10-05,33,-0.37,NDVI change,ndvi,NDVI fell 0.37 by 05 Oct (0.58 to 0.21),Largest mid-season drop between two clear scenes.
+2024,ndvi_gap,2024-09-02,2024-10-05,33,,,ndvi,No clear scene for 33 days to 05 Oct,"Sentinel sampling gap, not a measured decline."
+2024,ndvi_peak,2024-09-02,2024-09-02,1,0.58,NDVI,ndvi,NDVI peak 0.58 on 02 Sep,Highest field-mean NDVI of the season.
+2024,dry_spell,2024-09-20,2024-10-29,40,40.0,days,precipitation,40 dry days from 20 Sep (< 1 mm/day),Length threshold 14 days.
+2025,frost,2025-04-01,2025-04-19,8,-4.9,°C min,temperature,"8 frost nights at or below 0 °C, coldest -4.9 °C",
+2025,dry_spell,2025-04-03,2025-04-16,14,14.0,days,precipitation,14 dry days from 03 Apr (< 1 mm/day),Length threshold 14 days.
+2025,ndvi_gap,2025-04-08,2025-05-10,32,,,ndvi,No clear scene for 32 days to 10 May,"Sentinel sampling gap, not a measured decline."
+2025,dry_spell,2025-05-02,2025-05-18,17,17.0,days,precipitation,17 dry days from 02 May (< 1 mm/day),Length threshold 14 days.
+2025,ndvi_gap,2025-05-10,2025-06-19,40,,,ndvi,No clear scene for 40 days to 19 Jun,"Sentinel sampling gap, not a measured decline."
+2025,ndvi_gap,2025-06-19,2025-07-14,25,,,ndvi,No clear scene for 25 days to 14 Jul,"Sentinel sampling gap, not a measured decline."
+2025,ndvi_jump,2025-06-19,2025-07-14,25,0.4,NDVI change,ndvi,NDVI rose 0.40 between 19 Jun and 14 Jul,Fastest canopy increase between two clear scenes.
+2025,heat_peak,2025-06-21,2025-06-21,1,35.8,°C max,temperature,Peak heat 35.8 °C on 21 Jun,
+2025,heat_spell,2025-06-21,2025-06-21,1,,,temperature,Hot day 36 °C on 21 Jun,
+2025,heavy_rain,2025-07-05,2025-07-05,1,47.2,mm,precipitation,47 mm in one day on 05 Jul,5 day(s) at or above 25 mm.
+2025,ndvi_gap,2025-07-14,2025-08-26,43,,,ndvi,No clear scene for 43 days to 26 Aug,"Sentinel sampling gap, not a measured decline."
+2025,wet_spell,2025-07-27,2025-07-29,3,52.0,mm / 3 days,precipitation,52 mm over three days ending 29 Jul,
+2025,gdd_pace,2025-08-01,2025-08-01,1,-36.0,GDD vs 5-yr mean,gdd,36 GDD behind the 5-yr mean,"At 01 Aug: season to date 1032, 5-year mean 1068; anomaly threshold ±100 GDD."
+2025,ndvi_dip,2025-08-26,2025-09-27,32,-0.51,NDVI change,ndvi,NDVI fell 0.51 by 27 Sep (0.68 to 0.16),Largest mid-season drop between two clear scenes.
+2025,ndvi_gap,2025-08-26,2025-09-27,32,,,ndvi,No clear scene for 32 days to 27 Sep,"Sentinel sampling gap, not a measured decline."
+2025,ndvi_peak,2025-08-26,2025-08-26,1,0.68,NDVI,ndvi,NDVI peak 0.68 on 26 Aug,Highest field-mean NDVI of the season.

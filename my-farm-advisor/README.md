@@ -308,6 +308,32 @@ router, a `GUIDE.md` runbook, a `PROVENANCE.md` source record, and a generator
 package under `data-pipeline/src/scripts/eda/`, linked from
 [`eda/INDEX.md`](eda/INDEX.md).
 
+## Assignment 3 example: field-season storylines
+
+[`eda/assignment-3-storylines/`](eda/assignment-3-storylines/README.md) turns one
+field-year into a single aligned dashboard: Sentinel-2 NDVI, daily
+precipitation, temperature and extremes, and cumulative GDD share one 1 April –
+31 October axis. A side card converts the detected events into three or four
+short callouts, so the interpretation sits on the figure instead of in a
+separate essay.
+
+The example field is `osm-1539433115` (453 acres, Kossuth County, Iowa) across
+2021–2025: soy, corn, soy, corn, soy. The five committed dashboards are in
+[`eda/assignment-3-storylines/images/`](eda/assignment-3-storylines/images/),
+with the event and season tables beside them. NDVI is Sentinel-2 only; the
+21-day gap rule, the SCL mask, and the 10–30 °C GDD cap are documented in
+[`PROVENANCE.md`](eda/assignment-3-storylines/PROVENANCE.md).
+
+```bash
+cd "$DATA_PIPELINE_DATA_ROOT/data-pipeline/src"
+"$DATA_PIPELINE_DATA_ROOT/data-pipeline/.venv/bin/python" \
+  scripts/eda/assignment3/run.py --field-id osm-1539433115 --all-years
+```
+
+Runtime PNGs and CSVs land in
+`${DATA_PIPELINE_DATA_ROOT}/data-pipeline/eda/assignment-3/`. Only the five
+assignment dashboards and the two small summary tables are copied into the repo.
+
 ## Typical Workflow
 
 ```mermaid
