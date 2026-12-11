@@ -4,6 +4,7 @@
 
 import os
 import sys
+import time
 from pathlib import Path
 
 import geopandas as gpd
@@ -196,25 +197,50 @@ def _query_sda(sql: str, timeout: int = 120) -> list[list[object]]:
     return response.json().get("Table", [])
 
 
+def _mukeys_for_wkt(field_wkt: str, *, retries: int = 2) -> list[str]:
+    """SSURGO map-unit keys intersecting a WKT geometry, with retries.
+
+    The SDA spatial join is slow for large, many-vertex polygons and often
+    times out; callers pass a simplified polygon first, then a centroid point.
+    """
+    mukey_sql = f"""
+    SELECT DISTINCT m.mukey
+    FROM mupolygon m
+    WHERE m.mupolygonkey IN (
+        SELECT * FROM SDA_Get_Mupolygonkey_from_intersection_with_WktWgs84('{field_wkt}')
+    )
+    """
+    for attempt in range(1, retries + 1):
+        try:
+            mukey_rows = _query_sda(mukey_sql, timeout=120)
+        except Exception:
+            mukey_rows = []
+        mukeys = [str(row[0]) for row in mukey_rows if row and row[0] is not None]
+        if mukeys:
+            return mukeys
+        if attempt < retries:
+            time.sleep(3.0 * attempt)
+    return []
+
+
 def _fallback_field_soil(fields: gpd.GeoDataFrame) -> pd.DataFrame:
     rows: list[dict[str, object]] = []
     fields_wgs84 = fields.to_crs(epsg=4326)
 
     for _, field in fields_wgs84.iterrows():
         field_id = str(field["field_id"])
-        field_wkt = field.geometry.wkt
-        mukey_sql = f"""
-        SELECT DISTINCT m.mukey
-        FROM mupolygon m
-        WHERE m.mupolygonkey IN (
-            SELECT * FROM SDA_Get_Mupolygonkey_from_intersection_with_WktWgs84('{field_wkt}')
-        )
-        """
-        try:
-            mukey_rows = _query_sda(mukey_sql, timeout=60)
-        except Exception:
-            mukey_rows = []
-        mukeys = [str(row[0]) for row in mukey_rows if row and row[0] is not None]
+        geometry = field.geometry
+        # Simplify to roughly 10 m so the spatial join stays inside the SDA
+        # timeout, then fall back to the centroid (map units dwarf a field).
+        candidates = [
+            geometry.simplify(0.0001, preserve_topology=True).wkt,
+            geometry.centroid.wkt,
+        ]
+        mukeys: list[str] = []
+        for candidate_wkt in candidates:
+            mukeys = _mukeys_for_wkt(candidate_wkt)
+            if mukeys:
+                break
         if not mukeys:
             continue
 

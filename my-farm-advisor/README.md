@@ -338,6 +338,63 @@ Runtime PNGs and CSVs land in
 `${DATA_PIPELINE_DATA_ROOT}/data-pipeline/eda/assignment-3/`. Only the five
 assignment dashboards and the two small summary tables are copied into the repo.
 
+## Final project: Row Crop Intelligence dashboard
+
+[`dashboard/row-crop-intelligence/`](dashboard/row-crop-intelligence/README.md) is
+a grower-level Streamlit dashboard over a 100-field US soybean-belt panel. It
+samples real USDA CSB fields across nine states in proportion to NASS soybean
+area planted, runs the canonical farm pipeline for each state farm (Sentinel-2
+NDVI, NASA POWER weather, SSURGO soil, CDL history), and sets that physical read
+beside CBOT front-month futures and USDA NASS condition and production.
+
+Seven pages: Overview, Panel map, Crop health, Weather, Soil, Market, and
+Methods. The app is a read-only viewer over tables built by
+`scripts/row_crop_intelligence/run.py`; it never recomputes analytics inline.
+
+![Supply risk map of the 100-field panel](dashboard/row-crop-intelligence/figures/panel_risk_map.png)
+
+```bash
+export DATA_PIPELINE_DATA_ROOT=/absolute/path/to/my-farm-advisor-runtime
+cd "$DATA_PIPELINE_DATA_ROOT/data-pipeline/src"
+
+# shared market and USDA layers (NASS_API_KEY required for the second pull)
+"$DATA_PIPELINE_DATA_ROOT/data-pipeline/.venv/bin/python" \
+  scripts/ingest/download_futures_prices.py
+NASS_API_KEY=... "$DATA_PIPELINE_DATA_ROOT/data-pipeline/.venv/bin/python" \
+  scripts/ingest/download_nass_stats.py
+
+# 100-field panel + one core farm pipeline per state
+NASS_API_KEY=... "$DATA_PIPELINE_DATA_ROOT/data-pipeline/.venv/bin/python" \
+  scripts/ingest/bootstrap_us_soybean_panel.py --field-count 100 --workers 4
+for state in ia il in mn mo ne oh sd wi; do
+  "$DATA_PIPELINE_DATA_ROOT/data-pipeline/.venv/bin/python" \
+    scripts/run_farm_pipeline.py \
+    --grower-slug us-soy-panel --farm-slug "us-soy-panel-$state" \
+    --farm-name "${state^^} Soybean Panel" \
+    --core-only --skip-dem-terrain --cdl-latest-year 2025 --cdl-window-years 5 &
+done
+wait
+
+# dashboard tables, then launch
+"$DATA_PIPELINE_DATA_ROOT/data-pipeline/.venv/bin/python" \
+  scripts/row_crop_intelligence/run.py --all
+"$DATA_PIPELINE_DATA_ROOT/data-pipeline/.venv/bin/streamlit" run \
+  /path/to/repo/my-farm-advisor/dashboard/row-crop-intelligence/app/app.py
+```
+
+Runtime outputs live under
+`${DATA_PIPELINE_DATA_ROOT}/data-pipeline/dashboard/row-crop-intelligence/`
+(`tables/`, `figures/`, `logs/`), with panel fields under
+`growers/us-soy-panel/` and shared pulls under `shared/futures/` and
+`shared/nass/`. Dependencies are the data-pipeline stack plus `streamlit`,
+`plotly`, and `pydeck`, pinned in
+[`data-pipeline/requirements.txt`](data-pipeline/requirements.txt). The full
+runbook is [`GUIDE.md`](dashboard/row-crop-intelligence/GUIDE.md); the method
+and source record is
+[`PROVENANCE.md`](dashboard/row-crop-intelligence/PROVENANCE.md); the required
+write-up is
+[`SUPPLEMENTARY_DASHBOARD_INFO.md`](dashboard/row-crop-intelligence/SUPPLEMENTARY_DASHBOARD_INFO.md).
+
 ## Typical Workflow
 
 ```mermaid
