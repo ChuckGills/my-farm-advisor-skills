@@ -343,6 +343,8 @@ def _run_pipeline_for_farm(
     force: bool,
     cdl_latest_year: int | None = None,
     cdl_window_years: int | None = None,
+    skip_dem_terrain: bool = False,
+    core_only: bool = False,
 ) -> None:
     cmd = [
         sys.executable,
@@ -362,6 +364,10 @@ def _run_pipeline_for_farm(
         cmd.extend(["--cdl-latest-year", str(cdl_latest_year)])
     if cdl_window_years is not None:
         cmd.extend(["--cdl-window-years", str(cdl_window_years)])
+    if skip_dem_terrain:
+        cmd.append("--skip-dem-terrain")
+    if core_only:
+        cmd.append("--core-only")
     if force:
         cmd.append("--force")
     _run(cmd)
@@ -450,6 +456,8 @@ def create_command(args: argparse.Namespace) -> None:
         force=args.force,
         cdl_latest_year=args.cdl_latest_year,
         cdl_window_years=args.cdl_window_years,
+        skip_dem_terrain=args.skip_dem_terrain,
+        core_only=args.core_only,
     )
 
     print(
@@ -600,6 +608,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     create.add_argument(
         "--shared-weather-time-standard", choices=["lst", "utc"], default="lst"
+    )
+    create.add_argument(
+        "--skip-dem-terrain",
+        action="store_true",
+        help="Skip DEM terrain ingestion for this create run",
+    )
+    create.add_argument(
+        "--core-only",
+        action="store_true",
+        help="Run only ingestion and NDVI composites (no posters, cards, or farm reports)",
     )
     create.add_argument("--cdl-scope", choices=["conus", "state"], default="conus")
     create.add_argument("--cdl-latest-year", type=int, default=2025)

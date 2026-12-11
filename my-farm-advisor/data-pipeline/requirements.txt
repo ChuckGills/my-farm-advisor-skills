@@ -27,6 +27,11 @@ matplotlib>=3.8
 seaborn>=0.13
 contextily>=1.6
 
+# Row Crop Intelligence dashboard (Streamlit app in dashboard/row-crop-intelligence)
+streamlit>=1.40
+plotly>=5.20
+pydeck>=0.9
+
 # General utilities
 requests>=2.31
 beautifulsoup4>=4.12
