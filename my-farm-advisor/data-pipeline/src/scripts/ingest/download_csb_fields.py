@@ -59,6 +59,83 @@ def file_crs(pf: pq.ParquetFile) -> CRS:
     return CRS.from_json_dict(geo["columns"]["geometry"]["crs"])
 
 
+def open_source() -> tuple[pq.ParquetFile, CRS]:
+    """Open the hosted CSB GeoParquet and read its projected CRS."""
+    handle = fsspec.open(URL, block_size=2**26).open()
+    pf = pq.ParquetFile(handle)
+    return pf, file_crs(pf)
+
+
+def select_row_groups(pf: pq.ParquetFile, bbox: tuple[float, float, float, float]) -> list[int]:
+    """Row groups whose bbox statistics overlap ``bbox`` (S, W, N, E)."""
+    s, w, n, e = bbox
+    tr = Transformer.from_crs("EPSG:4326", file_crs(pf), always_xy=True)
+    x0, y0 = tr.transform(w, s)
+    x1, y1 = tr.transform(e, n)
+    xmin, xmax = sorted((x0, x1))
+    ymin, ymax = sorted((y0, y1))
+
+    selected: list[int] = []
+    for i in range(pf.metadata.num_row_groups):
+        st = pf.metadata.row_group(i)
+        stats = [st.column(LEAF[k]) for k in LEAF]
+        if any(not (c.statistics and c.statistics.has_min_max) for c in stats):
+            selected.append(i)
+            continue
+        x_min_lo, _x_min_hi = stats[0].statistics.min, stats[0].statistics.max
+        y_min_lo, _y_min_hi = stats[1].statistics.min, stats[1].statistics.max
+        _x_max_lo, x_max_hi = stats[2].statistics.min, stats[2].statistics.max
+        _y_max_lo, y_max_hi = stats[3].statistics.min, stats[3].statistics.max
+        if x_max_hi > xmin and x_min_lo < xmax and y_max_hi > ymin and y_min_lo < ymax:
+            selected.append(i)
+    return selected
+
+
+def read_fields_in_bbox(
+    pf: pq.ParquetFile,
+    bbox: tuple[float, float, float, float],
+    *,
+    min_area_ha: float = 40.0,
+    max_fields: int | None = None,
+    crop_contains: str | None = None,
+) -> list[tuple[str, str | None, str | None, float, object]]:
+    """CSB field rows inside ``bbox`` as ``(id, crop, county, hectares, polygon)``.
+
+    ``crop_contains`` keeps only fields whose CSB crop label contains that text
+    (case-insensitive), which is how the soybean panel selects real soybean
+    ground instead of whatever happens to be largest.
+    """
+    s, w, n, e = bbox
+    crs = file_crs(pf)
+    tr = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
+    x0, y0 = tr.transform(w, s)
+    x1, y1 = tr.transform(e, n)
+    xmin, xmax = sorted((x0, x1))
+    ymin, ymax = sorted((y0, y1))
+
+    wanted = crop_contains.lower() if crop_contains else None
+    rows: list[tuple[str, str | None, str | None, float, object]] = []
+    for i in select_row_groups(pf, bbox):
+        d = pf.read_row_group(
+            i, columns=["id", "crop:name", "administrative_area_level_2", "geometry"]
+        ).to_pydict()
+        for fid, crop, county, geom in zip(
+            d["id"], d["crop:name"], d["administrative_area_level_2"], d["geometry"]
+        ):
+            if geom is None:
+                continue
+            if wanted is not None and wanted not in str(crop or "").lower():
+                continue
+            poly = wkb.loads(geom)
+            bb = poly.bounds
+            if bb[2] > xmin and bb[0] < xmax and bb[3] > ymin and bb[1] < ymax:
+                ha = poly.area / 10000.0  # projected CRS is equal-area
+                if ha >= min_area_ha:
+                    rows.append((fid, crop, county, ha, poly))
+    rows.sort(key=lambda r: (-r[3], str(r[0])))
+    return rows[:max_fields] if max_fields else rows
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Real US field boundaries from USDA CSB (FIBOA geoparquet).")
     ap.add_argument("--bbox", type=float, nargs=4, required=True, metavar=("S", "W", "N", "E"))
@@ -68,6 +145,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--country", default="US")
     ap.add_argument("--state", default="")
     ap.add_argument("--year", default="")
+    ap.add_argument(
+        "--crop-contains",
+        default=None,
+        help="Keep only fields whose CSB crop label contains this text (case-insensitive)",
+    )
     args = ap.parse_args(argv)
 
     grower = os.environ.get("AG_GROWER_SLUG") or sys.exit("AG_GROWER_SLUG required")
@@ -76,48 +158,14 @@ def main(argv: list[str] | None = None) -> int:
     if not farm_dir.exists():
         sys.exit(f"farm dir missing: {farm_dir} (create farm.json first)")
 
-    s, w, n, e = args.bbox
-    fo = fsspec.open(URL, block_size=2**26).open()
-    pf = pq.ParquetFile(fo)
-    crs = file_crs(pf)
-    tr = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
-    x0, y0 = tr.transform(w, s)
-    x1, y1 = tr.transform(e, n)
-    xmin, xmax = sorted((x0, x1))
-    ymin, ymax = sorted((y0, y1))
-
-    sel = []
-    for i in range(pf.metadata.num_row_groups):
-        st = pf.metadata.row_group(i)
-        stats = [st.column(LEAF[k]) for k in LEAF]
-        if any(not (c.statistics and c.statistics.has_min_max) for c in stats):
-            sel.append(i)
-            continue
-        x_min_lo, _x_min_hi = stats[0].statistics.min, stats[0].statistics.max
-        y_min_lo, _y_min_hi = stats[1].statistics.min, stats[1].statistics.max
-        _x_max_lo, x_max_hi = stats[2].statistics.min, stats[2].statistics.max
-        _y_max_lo, y_max_hi = stats[3].statistics.min, stats[3].statistics.max
-        if x_max_hi > xmin and x_min_lo < xmax and y_max_hi > ymin and y_min_lo < ymax:
-            sel.append(i)
-
-    rows = []
-    for i in sel:
-        d = pf.read_row_group(
-            i, columns=["id", "crop:name", "administrative_area_level_2", "geometry"]
-        ).to_pydict()
-        for fid, crop, county, geom in zip(
-            d["id"], d["crop:name"], d["administrative_area_level_2"], d["geometry"]
-        ):
-            if geom is None:
-                continue
-            poly = wkb.loads(geom)
-            bb = poly.bounds
-            if bb[2] > xmin and bb[0] < xmax and bb[3] > ymin and bb[1] < ymax:
-                ha = poly.area / 10000.0  # projected CRS is equal-area
-                if ha >= args.min_area_ha:
-                    rows.append((fid, crop, county, ha, poly))
-    rows.sort(key=lambda r: (-r[3], str(r[0])))
-    rows = rows[: args.max_fields]
+    pf, crs = open_source()
+    rows = read_fields_in_bbox(
+        pf,
+        tuple(args.bbox),  # type: ignore[arg-type]
+        min_area_ha=args.min_area_ha,
+        max_fields=args.max_fields,
+        crop_contains=args.crop_contains,
+    )
     if not rows:
         print("no fields above threshold in this window")
         return 1
@@ -173,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
         "license": "CC-BY-4.0 (FIBOA); USDA public (CSB)",
         "file_crs": crs.name,
         "bbox": args.bbox,
-        "row_groups_read": len(sel),
+        "row_groups_read": len(select_row_groups(pf, tuple(args.bbox))),
         "total_row_groups": pf.metadata.num_row_groups,
         "min_area_ha": args.min_area_ha,
         "accessed_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
