@@ -21,14 +21,17 @@ Outputs under the configured runtime root:
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Iterator, cast
 
 from bootstrap_runtime import ensure_runtime_environment
 
@@ -69,42 +72,66 @@ def _load_json(path: Path) -> dict:
 
 
 def _write_json(path: Path, payload: dict) -> None:
+    """Atomic JSON write so a crashed or concurrent run cannot truncate it."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    with tempfile.NamedTemporaryFile(
+        "w", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False
+    ) as handle:
+        handle.write(json.dumps(payload, indent=2) + "\n")
+        temp_path = Path(handle.name)
+    os.replace(temp_path, path)
+
+
+@contextmanager
+def _manifest_lock(path: Path) -> Iterator[None]:
+    """Cross-process lock for the shared grower manifest.
+
+    Concurrent per-state farm runs all update one grower manifest; without a
+    lock the read-modify-write interleaves and produces invalid JSON.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(f"{path.name}.lock")
+    with open(lock_path, "w", encoding="utf-8") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def _init_grower_manifest(grower_slug: str, farm_slug: str, farm_name: str) -> Path:
     manifest_path = grower_manifest_path(grower_slug)
-    payload = _load_json(manifest_path)
-    raw_farms = payload.get("farms")
-    farms: list[dict[str, Any]] = (
-        [cast(dict[str, Any], item) for item in raw_farms if isinstance(item, dict)]
-        if isinstance(raw_farms, list)
-        else []
-    )
-    farm_exists = any(
-        str(item.get("farm_slug")) == farm_slug for item in farms if isinstance(item, dict)
-    )
-    if not farm_exists:
-        farms.append(
+    with _manifest_lock(manifest_path):
+        payload = _load_json(manifest_path)
+        raw_farms = payload.get("farms")
+        farms: list[dict[str, Any]] = (
+            [cast(dict[str, Any], item) for item in raw_farms if isinstance(item, dict)]
+            if isinstance(raw_farms, list)
+            else []
+        )
+        farm_exists = any(
+            str(item.get("farm_slug")) == farm_slug for item in farms if isinstance(item, dict)
+        )
+        if not farm_exists:
+            farms.append(
+                {
+                    "farm_slug": farm_slug,
+                    "farm_name": farm_name,
+                    "last_run_started": None,
+                    "last_run_finished": None,
+                    "last_run_status": "unknown",
+                }
+            )
+        now = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+        payload.update(
             {
-                "farm_slug": farm_slug,
-                "farm_name": farm_name,
-                "last_run_started": None,
-                "last_run_finished": None,
-                "last_run_status": "unknown",
+                "grower_slug": grower_slug,
+                "manifest_version": 1,
+                "updated_at": now,
+                "farms": farms,
             }
         )
-    now = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
-    payload.update(
-        {
-            "grower_slug": grower_slug,
-            "manifest_version": 1,
-            "updated_at": now,
-            "farms": farms,
-        }
-    )
-    _write_json(manifest_path, payload)
+        _write_json(manifest_path, payload)
     return manifest_path
 
 
@@ -118,31 +145,32 @@ def _update_grower_manifest(
     started_at: str | None = None,
     finished_at: str | None = None,
 ) -> None:
-    payload = _load_json(manifest_path)
-    raw_farms = payload.get("farms")
-    farms: list[dict[str, Any]] = (
-        [cast(dict[str, Any], item) for item in raw_farms if isinstance(item, dict)]
-        if isinstance(raw_farms, list)
-        else []
-    )
-    for idx, item in enumerate(farms):
-        if not isinstance(item, dict):
-            continue
-        if str(item.get("farm_slug")) != farm_slug:
-            continue
-        current = dict(item)
-        if started_at is not None:
-            current["last_run_started"] = started_at
-        if finished_at is not None:
-            current["last_run_finished"] = finished_at
-        current["last_run_status"] = run_status
-        current["active_step"] = active_step
-        current["step_results"] = step_results
-        farms[idx] = current
-        break
-    payload["farms"] = farms
-    payload["updated_at"] = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
-    _write_json(manifest_path, payload)
+    with _manifest_lock(manifest_path):
+        payload = _load_json(manifest_path)
+        raw_farms = payload.get("farms")
+        farms: list[dict[str, Any]] = (
+            [cast(dict[str, Any], item) for item in raw_farms if isinstance(item, dict)]
+            if isinstance(raw_farms, list)
+            else []
+        )
+        for idx, item in enumerate(farms):
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("farm_slug")) != farm_slug:
+                continue
+            current = dict(item)
+            if started_at is not None:
+                current["last_run_started"] = started_at
+            if finished_at is not None:
+                current["last_run_finished"] = finished_at
+            current["last_run_status"] = run_status
+            current["active_step"] = active_step
+            current["step_results"] = step_results
+            farms[idx] = current
+            break
+        payload["farms"] = farms
+        payload["updated_at"] = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+        _write_json(manifest_path, payload)
 
 
 def _run(
@@ -244,6 +272,15 @@ def main() -> None:
         action="store_true",
         help="Skip DEM terrain ingestion when terrain is explicitly added to a pipeline run",
     )
+    parser.add_argument(
+        "--core-only",
+        action="store_true",
+        help=(
+            "Run only ingestion and NDVI composites; skip posters, SSURGO maps/cards, "
+            "texture triangles, SoilGrids grid clips, and farm reports. Used for large "
+            "multi-field panels."
+        ),
+    )
     parser.add_argument("--force", action="store_true", help="Force rerun all steps")
     parser.add_argument(
         "--structure-test",
@@ -342,6 +379,18 @@ def main() -> None:
         ("reporting/generate_farm_html.py", "Self-contained HTML report", (), False),
         ("reporting/generate_farm_markdown.py", "Markdown report", (), False),
     ]
+
+    if args.core_only:
+        keep = ("ingest/", "reporting/generate_ndvi_composites.py")
+        steps = [
+            step
+            for step in steps
+            if step[0].startswith(keep) and step[0] != "ingest/download_soilgrids.py"
+        ]
+        print(
+            "Core-only run: reporting, poster, card, and SoilGrids grid-clip steps "
+            "are excluded."
+        )
 
     all_ok = True
     extra_env = {
