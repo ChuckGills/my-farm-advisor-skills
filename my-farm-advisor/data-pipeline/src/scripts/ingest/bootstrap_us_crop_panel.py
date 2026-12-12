@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 # ruff: noqa: E402
 # pyright: reportMissingImports=false, reportAttributeAccessIssue=false, reportArgumentType=false, reportCallIssue=false
-"""Bootstrap a stratified US crop-belt field panel (soybeans or corn).
+"""Bootstrap a district-stratified US crop-belt field panel (soybeans or corn).
 
 Samples real field polygons from USDA Crop Sequence Boundaries (CSB) across the
 main Midwest belt states, so the grower-level dashboard has a national panel
 instead of three demo farms. The design is documented and reproducible:
 
-1. State allocation is proportional to NASS planted acres for the crop.
-2. Within a state, the top counties for that crop (NASS county area planted)
-   form the sampling frame; allocation across those counties is again
-   proportional.
-3. Candidate fields are CSB polygons labelled for that crop with 40-1000 acres.
-4. Fields are drawn with a seeded RNG, so reruns reproduce the same panel.
+1. The frame is the NASS agricultural-statistics district geography (the "ag
+   districts" NASS publishes), not a handful of counties per state.
+2. Every district in the nine states gets at least one field, so no part of the
+   belt is structurally missing from the panel.
+3. The remaining fields are allocated across districts proportional to NASS
+   district crop production, so high-output districts get more fields.
+4. Within a district, the county with the most planted acres of the crop is the
+   candidate source, and fields are drawn with a seeded RNG.
 
 Two crops share this sampler:
 
@@ -23,11 +25,11 @@ Corn requires an exact label match so popcorn and sweet corn are not sampled as
 field corn. Soybeans keeps the substring match so double-cropped
 ``Dbl Crop WinWht/Soybeans`` ground still counts.
 
-State allocation prefers the cached NASS annual table written by
-``download_nass_stats.py`` (no API call). County allocation uses Quick Stats and
-therefore needs ``NASS_API_KEY``; if no key is available the sampler can fall
-back to the county frame of an existing panel (``--county-source panel``),
-which keeps the county geography paired with that panel.
+District weights and the county-to-district map come from the cached tables
+written by ``download_nass_district_stats.py`` (no API call at sample time).
+Quick Stats only publishes ag-district rows for Census of Agriculture years, so
+the production shares are the 2019 census vintage while district membership is
+the current season's county rows.
 
 Outputs a grower with one farm per state:
 
@@ -39,10 +41,10 @@ Outputs a grower with one farm per state:
 
 Usage:
     export DATA_PIPELINE_DATA_ROOT=/path/to/runtime
-    export NASS_API_KEY=...
+    export NASS_API_KEY=...            # only for the NASS download step
     cd "$DATA_PIPELINE_DATA_ROOT/data-pipeline/src"
-    python scripts/ingest/bootstrap_us_crop_panel.py --crop soybean --field-count 100
-    python scripts/ingest/bootstrap_us_crop_panel.py --crop corn --field-count 100 --run-pipeline
+    python scripts/ingest/download_nass_district_stats.py
+    python scripts/ingest/bootstrap_us_crop_panel.py --crop corn --field-count 180
 """
 
 from __future__ import annotations
@@ -51,7 +53,7 @@ import argparse
 import datetime as dt
 import json
 import math
-import os
+import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -64,13 +66,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ingest"))
 
 import geopandas as gpd  # noqa: E402
 import pandas as pd  # noqa: E402
-import requests  # noqa: E402
 
 from paths import DATA_ROOT, SHARED_ROOT  # noqa: E402
 
 from download_csb_fields import open_source, read_fields_in_bbox  # noqa: E402
-
-NASS_URL = "https://quickstats.nass.usda.gov/api/api_GET/"
 
 STATES: dict[str, str] = {
     "IA": "Iowa",
@@ -98,6 +97,9 @@ STATE_FIPS: dict[str, str] = {
 
 ACRES_PER_HA = 2.4710538
 
+# NASS folds counties that are not part of a numbered district into one bucket.
+RESIDUAL_DISTRICT = "OTHERDISTRICTSALLCOUNTIES"
+
 
 @dataclass(frozen=True)
 class CropProfile:
@@ -109,7 +111,6 @@ class CropProfile:
     nass_commodity: str
     grower_slug: str
     display_name: str
-    county_acres_column: str
 
     def label_matches(self, label: Any) -> bool:
         text = str(label or "").strip().lower()
@@ -127,7 +128,6 @@ CROPS: dict[str, CropProfile] = {
         nass_commodity="SOYBEANS",
         grower_slug="us-soy-panel",
         display_name="US Soybean Belt Panel",
-        county_acres_column="soy_acres",
     ),
     "corn": CropProfile(
         key="corn",
@@ -136,14 +136,17 @@ CROPS: dict[str, CropProfile] = {
         nass_commodity="CORN",
         grower_slug="us-corn-panel",
         display_name="US Corn Belt Panel",
-        county_acres_column="corn_acres",
     ),
 }
 
 
-def _county_key(name: str) -> str:
+def _county_key(name: Any) -> str:
     text = str(name).strip().lower().replace(" county", "").replace(".", "")
     return " ".join(text.split())
+
+
+def _district_key(name: Any) -> str:
+    return re.sub(r"[^A-Z]", "", str(name).upper())
 
 
 def _largest_remainder(total: int, weights: dict[str, float]) -> dict[str, int]:
@@ -161,163 +164,128 @@ def _largest_remainder(total: int, weights: dict[str, float]) -> dict[str, int]:
     return base
 
 
-def _nass_key(explicit: str | None) -> str:
-    key = (explicit or os.environ.get("NASS_API_KEY", "")).strip()
-    if not key:
+def _largest_remainder_with_floor(
+    total: int, weights: dict[str, float], floor: int
+) -> dict[str, int]:
+    """Proportional allocation where every key gets at least ``floor`` units."""
+    if not weights:
+        return {}
+    if floor * len(weights) > total:
         raise SystemExit(
-            "NASS_API_KEY is required for county sampling. Get a free key at "
-            "https://quickstats.nass.usda.gov/api, or pass --county-source panel "
-            "to reuse an existing panel's counties."
+            f"cannot give {floor} field(s) to each of {len(weights)} units out of {total}"
         )
-    return key
+    remaining = total - floor * len(weights)
+    extra = _largest_remainder(remaining, weights) if remaining else {}
+    return {key: floor + int(extra.get(key, 0)) for key in weights}
 
 
-def _nass_get(params: dict[str, Any], *, key: str, retries: int = 4) -> list[dict[str, Any]]:
-    last: Exception | None = None
-    for attempt in range(1, retries + 1):
-        try:
-            response = requests.get(
-                NASS_URL, params={"key": key, "format": "JSON", **params}, timeout=90
-            )
-            if response.status_code == 401:
-                raise SystemExit("NASS rejected the API key (401).")
-            response.raise_for_status()
-            return response.json().get("data", []) or []
-        except SystemExit:
-            raise
-        except Exception as exc:  # noqa: BLE001 - retry transport/5xx
-            last = exc
-            if attempt < retries:
-                time.sleep(3.0 * attempt)
-    raise RuntimeError(f"NASS query failed: {last}")
-
-
-def _clean_number(raw: Any) -> float | None:
-    text = str(raw or "").strip().replace(",", "")
-    if not text or text.startswith("("):
-        return None
-    try:
-        return float(text)
-    except ValueError:
-        return None
-
-
-def state_area_planted_cached(*, commodity: str, year: int) -> dict[str, float]:
-    """State planted acres from the cached NASS annual table (no API call).
-
-    The cached table also carries forecast vintages and ``PCT BY SIZE GROUP``
-    rows, so the filter pins the unit and the annual reference period before
-    taking the maximum per state.
-    """
-    path = SHARED_ROOT / "nass" / "nass_state_annual.csv"
+def _load_district_table(year: int) -> pd.DataFrame:
+    path = SHARED_ROOT / "nass" / "nass_district_annual.csv"
     if not path.exists():
-        return {}
-    frame = pd.read_csv(path)
-    sel = frame[
-        (frame["commodity"].astype(str).str.lower() == commodity.lower())
-        & (frame["statistic"] == "area planted")
-        & (frame["unit"] == "ACRES")
-        & (frame["reference_period"] == "YEAR")
-        & (frame["year"] == year)
-    ]
-    if sel.empty:
-        return {}
-    return sel.groupby("state")["value"].max().to_dict()
-
-
-def state_area_planted_api(*, key: str, commodity: str, year: int) -> dict[str, float]:
-    records = _nass_get(
-        {
-            "commodity_desc": commodity,
-            "statisticcat_desc": "AREA PLANTED",
-            "agg_level_desc": "STATE",
-            "year": year,
-        },
-        key=key,
-    )
-    best: dict[str, float] = {}
-    for record in records:
-        state = str(record.get("state_alpha", "")).strip().upper()
-        if state not in STATES:
-            continue
-        value = _clean_number(record.get("Value"))
-        if value is None:
-            continue
-        best[state] = max(best.get(state, 0.0), value)
-    return best
-
-
-def county_area_planted_api(
-    *, key: str, commodity: str, state: str, year: int, value_column: str
-) -> pd.DataFrame:
-    records = _nass_get(
-        {
-            "commodity_desc": commodity,
-            "statisticcat_desc": "AREA PLANTED",
-            "agg_level_desc": "COUNTY",
-            "year": year,
-            "state_alpha": state,
-        },
-        key=key,
-    )
-    rows = []
-    for record in records:
-        value = _clean_number(record.get("Value"))
-        if value is None:
-            continue
-        rows.append(
-            {
-                "county_name": str(record.get("county_name", "")).strip(),
-                "county_key": _county_key(record.get("county_name", "")),
-                value_column: value,
-                "year": year,
-            }
+        raise SystemExit(
+            f"missing {path}; run scripts/ingest/download_nass_district_stats.py first"
         )
-    frame = pd.DataFrame(rows)
-    if frame.empty:
-        return frame
-    return (
-        frame.groupby(["county_key", "county_name"], as_index=False)[value_column].max()
-        .sort_values(value_column, ascending=False)
+    frame = pd.read_csv(path)
+    frame = frame[frame["year"] == year].copy()
+    # Corn production is reported in bushels and in tons (silage); the design
+    # weights on grain bushels only.
+    frame = frame[~((frame["unit"] == "TONS"))]
+    frame["district_key"] = frame["district"].map(_district_key)
+    return frame
+
+
+def _load_county_table(year: int) -> pd.DataFrame:
+    path = SHARED_ROOT / "nass" / "nass_county_annual.csv"
+    if not path.exists():
+        raise SystemExit(
+            f"missing {path}; run scripts/ingest/download_nass_district_stats.py first"
+        )
+    frame = pd.read_csv(path)
+    frame = frame[frame["year"] == year].copy()
+    frame = frame[frame["district"].astype(str).str.strip().ne("")]
+    frame["district_key"] = frame["district"].map(_district_key)
+    frame["county_key"] = frame["county"].map(_county_key)
+    return frame
+
+
+def _district_weights(
+    *, counties: pd.DataFrame, districts: pd.DataFrame
+) -> tuple[pd.DataFrame, dict[str, float]]:
+    """Per-district production weight in bushels, with a documented fallback.
+
+    Census-vintage districts and the current district map do not always agree on
+    names. Districts that exist in the current county map but not in the census
+    district table take a share of NASS's "other districts" residual (or, when
+    there is no residual, area times the state's census yield).
+    """
+    production = (
+        districts[districts["statistic"] == "production"]
+        .groupby("district_key")["value"]
+        .max()
+    )
+    planted = (
+        districts[districts["statistic"] == "area planted"]
+        .groupby("district_key")["value"]
+        .max()
+    )
+    state_production = float(production.sum())
+    state_planted = float(planted.sum())
+    state_yield = state_production / state_planted if state_planted > 0 else 0.0
+    residual = float(production.get(RESIDUAL_DISTRICT, 0.0))
+
+    grouped = (
+        counties.groupby("district_key", as_index=False)
+        .agg(
+            district=("district", "first"),
+            county_area=("value", "sum"),
+            counties=("county", "nunique"),
+        )
+        .sort_values("county_area", ascending=False)
         .reset_index(drop=True)
     )
 
-
-def county_frame_from_panel(
-    *, reference_grower: str, state: str, value_column: str
-) -> pd.DataFrame:
-    """Reuse another panel's county frame when no NASS key is available.
-
-    Weights come from the reference panel's county acreage, so the counties are
-    identical across panels and a soy-vs-corn comparison is geographically
-    paired rather than two independent draws.
-    """
-    path = DATA_ROOT / "growers" / reference_grower / "manifests" / "panel_sample.json"
-    if not path.exists():
-        raise SystemExit(
-            f"no reference panel manifest at {path}; pass NASS_API_KEY instead"
-        )
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    design = payload.get("state_design", {}).get(state, {})
-    rows = []
-    for county in design.get("counties", []):
-        name = str(county.get("county", "")).strip()
-        if not name:
+    weights: dict[str, float] = {}
+    missing = [
+        key
+        for key in grouped["district_key"]
+        if key == RESIDUAL_DISTRICT
+        or key not in production.index
+        or float(production.get(key, 0.0)) <= 0
+    ]
+    for key in grouped["district_key"]:
+        if key in missing:
             continue
-        weight = county.get("soy_acres") or county.get("corn_acres") or 1.0
-        rows.append(
-            {
-                "county_name": name,
-                "county_key": _county_key(name),
-                "county_fips": str(county.get("county_fips", "")).zfill(3),
-                value_column: float(weight),
-                "year": 0,
-            }
-        )
-    frame = pd.DataFrame(rows)
-    if frame.empty:
-        raise SystemExit(f"{reference_grower} has no county design for {state}")
-    return frame.sort_values(value_column, ascending=False).reset_index(drop=True)
+        weights[key] = float(production[key])
+
+    if missing:
+        area = grouped.set_index("district_key")["county_area"]
+        missing_area = float(area.reindex(missing).fillna(0.0).sum())
+        for key in missing:
+            share = float(area.get(key, 0.0)) / missing_area if missing_area > 0 else 0.0
+            if residual > 0:
+                weights[key] = residual * share
+            elif state_yield > 0:
+                weights[key] = float(area.get(key, 0.0)) * state_yield
+            else:
+                weights[key] = 1.0
+
+    # Zero or missing weights would drop a district from the allocation; the
+    # floor still guarantees a field, but a tiny positive weight keeps the tail
+    # seeded by real area rather than by an arbitrary constant.
+    if any(value <= 0 for value in weights.values()):
+        area = grouped.set_index("district_key")["county_area"]
+        for key, value in list(weights.items()):
+            if value <= 0:
+                weights[key] = float(area.get(key, 0.0)) or 1.0
+
+    grouped["production_weight"] = grouped["district_key"].map(weights).astype(float)
+    grouped["weight_basis"] = [
+        "census district production"
+        if key not in missing
+        else "other-district residual share"
+        for key in grouped["district_key"]
+    ]
+    return grouped, weights
 
 
 def _cache_path(crop: CropProfile, state: str, county_fips: str) -> Path:
@@ -387,34 +355,164 @@ def _safe_candidates(**kwargs: Any) -> pd.DataFrame:
         return pd.DataFrame()
 
 
+def _county_frame(
+    *, counties: pd.DataFrame, geoadmin: gpd.GeoDataFrame, state: str
+) -> pd.DataFrame:
+    """County rows for a state, joined to the geoadmin layer for fips and bbox."""
+    state_counties = geoadmin[
+        geoadmin["state_fips"].astype(str).str.zfill(2) == STATE_FIPS[state]
+    ].copy()
+    state_counties["county_key"] = state_counties["county_name"].map(_county_key)
+    merged = counties.merge(
+        state_counties[["county_key", "county_fips", "county_name", "geometry"]],
+        on="county_key",
+        how="inner",
+        suffixes=("", "_geo"),
+    )
+    return (
+        merged.drop_duplicates(subset=["county_key"])
+        .sort_values("value", ascending=False)
+        .reset_index(drop=True)
+    )
+
+
+def _sample_state(
+    *,
+    crop: CropProfile,
+    args: argparse.Namespace,
+    state: str,
+    allocation: dict[str, int],
+    districts: pd.DataFrame,
+    counties: pd.DataFrame,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Draw the fields each district in a state was allocated."""
+    districts = districts.assign(
+        fields=districts["district_key"].map(lambda key: int(allocation.get(key, 0)))
+    )
+    want = int(districts["fields"].sum())
+
+    print(
+        f"  {state}: {len(districts)} districts, {want} fields "
+        + ", ".join(
+            f"{row['district']}({int(row['fields'])})"
+            for _, row in districts.sort_values("production_weight", ascending=False).iterrows()
+        )
+    )
+
+    selected: list[dict[str, Any]] = []
+    design: list[dict[str, Any]] = []
+    for index, district in districts.iterrows():
+        take = int(district["fields"])
+        if take <= 0:
+            continue
+        district_key = district["district_key"]
+        pool = counties[counties["district_key"] == district_key]
+        if pool.empty:
+            print(f"    {district['district']}: no matched county, skipping")
+            continue
+
+        picked: list[dict[str, Any]] = []
+        used: set[str] = set()
+        county_used = ""
+        county_fips = ""
+        for _, county in pool.iterrows():
+            if len(picked) >= take:
+                break
+            bounds = county["geometry"].bounds
+            bbox = (
+                float(bounds[1]),
+                float(bounds[0]),
+                float(bounds[3]),
+                float(bounds[2]),
+            )
+            candidates = _safe_candidates(
+                crop=crop,
+                state=state,
+                county_row=county,
+                bbox=bbox,
+                min_acres=args.min_acres,
+                max_acres=args.max_acres,
+                refresh=args.refresh,
+            )
+            if candidates.empty:
+                continue
+            # A county bbox overlaps its neighbours; keep the fields that CSB
+            # actually labels as this county, so a district never borrows fields
+            # from the next district.
+            own = candidates[
+                candidates["county"].map(_county_key) == county["county_key"]
+            ]
+            if own.empty:
+                own = candidates
+            own = own[~own["field_id"].isin(used)]
+            if own.empty:
+                continue
+            need = take - len(picked)
+            draw = own.sample(
+                n=min(need, len(own)),
+                random_state=args.seed + int(index),
+            )
+            used.update(draw["field_id"])
+            if not county_used:
+                county_used = str(county["county_name"])
+                county_fips = str(county["county_fips"]).zfill(3)
+            for _, field in draw.iterrows():
+                picked.append(
+                    {
+                        "field_id": field["field_id"],
+                        "csb_id": field["csb_id"],
+                        "state": state,
+                        "county": str(county["county_name"]),
+                        "county_fips": str(county["county_fips"]).zfill(3),
+                        "district": str(district["district"]),
+                        "district_production_bu": float(district["production_weight"]),
+                        "area_acres": float(field["area_acres"]),
+                        "csb_crop": field["crop"],
+                        "geometry": field["geometry"],
+                    }
+                )
+
+        if len(picked) < take:
+            print(
+                f"    {district['district']}: wanted {take}, found {len(picked)} "
+                "(county candidates exhausted)"
+            )
+        selected.extend(picked)
+        design.append(
+            {
+                "district": str(district["district"]),
+                "district_key": district_key,
+                "production_bu": float(district["production_weight"]),
+                "weight_basis": str(district["weight_basis"]),
+                "counties_in_district": int(district["counties"]),
+                "county_source": county_used,
+                "county_fips": county_fips,
+                "fields_requested": take,
+                "fields_selected": len(picked),
+            }
+        )
+
+    return selected, design
+
+
 def main(argv: list[str] | None = None, *, default_crop: str = "soybean") -> int:
-    parser = argparse.ArgumentParser(description="Bootstrap a US crop-belt field panel")
+    parser = argparse.ArgumentParser(description="Bootstrap a district-stratified crop panel")
     parser.add_argument("--crop", default=default_crop, choices=sorted(CROPS))
     parser.add_argument("--states", default=",".join(STATES))
-    parser.add_argument("--field-count", type=int, default=100)
-    parser.add_argument("--counties-per-state", type=int, default=5)
+    parser.add_argument("--field-count", type=int, default=180)
     parser.add_argument("--min-acres", type=float, default=40.0)
     parser.add_argument("--max-acres", type=float, default=1000.0)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--grower-slug", default=None, help="Defaults to the crop's panel grower")
-    parser.add_argument("--nass-year", type=int, default=2025)
-    parser.add_argument("--key", default=None, help="NASS Quick Stats API key")
-    parser.add_argument(
-        "--county-source",
-        choices=["auto", "nass", "panel"],
-        default="auto",
-        help=(
-            "Where county planting weights come from. 'auto' uses NASS when a key is "
-            "configured and falls back to --county-reference-grower otherwise."
-        ),
-    )
-    parser.add_argument(
-        "--county-reference-grower",
-        default="us-soy-panel",
-        help="Panel whose county frame is reused when --county-source is panel",
-    )
-    parser.add_argument("--workers", type=int, default=3)
+    parser.add_argument("--district-year", type=int, default=2019)
+    parser.add_argument("--county-year", type=int, default=2025)
+    parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--refresh", action="store_true", help="Ignore cached county candidates")
+    parser.add_argument(
+        "--plan-only",
+        action="store_true",
+        help="Print the district allocation and exit before reading any CSB data",
+    )
     parser.add_argument(
         "--run-pipeline",
         action="store_true",
@@ -430,108 +528,118 @@ def main(argv: list[str] | None = None, *, default_crop: str = "soybean") -> int
     if unknown:
         raise SystemExit(f"unsupported states: {unknown}")
 
-    env_key = (args.key or os.environ.get("NASS_API_KEY", "")).strip()
-    county_source = args.county_source
-    if county_source == "auto":
-        county_source = "nass" if env_key else "panel"
-    key = _nass_key(args.key) if county_source == "nass" else ""
-
     counties_path = SHARED_ROOT / "geoadmin" / "l2_counties" / "counties_usa.geojson"
     if not counties_path.exists():
         raise SystemExit(f"county layer missing: {counties_path} (run init_shared_data.py)")
-    counties = gpd.read_file(counties_path)
+    geoadmin = gpd.read_file(counties_path)
 
-    value_column = crop.county_acres_column
-    print(f"State allocation from NASS {args.nass_year} {crop.label.lower()} area planted")
-    state_acres = state_area_planted_cached(
-        commodity=crop.nass_commodity, year=args.nass_year
+    district_table = _load_district_table(args.district_year)
+    county_table = _load_county_table(args.county_year)
+    # The cached NASS tables key the commodity by its lowercase Quick Stats name
+    # ("corn", "soybeans"), which is not always the same as this crop's key.
+    nass_key = crop.nass_commodity.lower()
+    district_table = district_table[district_table["commodity"] == nass_key]
+    county_table = county_table[county_table["commodity"] == nass_key]
+
+    # Plan every state's districts first: weights, field allocation, and the
+    # county each district draws from.
+    plans: dict[str, dict[str, Any]] = {}
+    planned_jobs: list[tuple[str, pd.Series, tuple[float, float, float, float]]] = []
+    for state in states:
+        district_rows = district_table[district_table["state"] == state]
+        county_rows = county_table[county_table["state"] == state]
+        if district_rows.empty or county_rows.empty:
+            print(f"  {state}: no NASS district or county rows, skipping")
+            continue
+        merged_counties = _county_frame(
+            counties=county_rows, geoadmin=geoadmin, state=state
+        )
+        if merged_counties.empty:
+            print(f"  {state}: district counties did not match the county layer, skipping")
+            continue
+        districts, weights = _district_weights(
+            counties=merged_counties, districts=district_rows
+        )
+        plans[state] = {
+            "districts": districts,
+            "weights": weights,
+            "counties": merged_counties,
+        }
+        # Warm the cache for the county each district is most likely to use.
+        for _, district in districts.iterrows():
+            pool = merged_counties[merged_counties["district_key"] == district["district_key"]]
+            if pool.empty:
+                continue
+            county = pool.iloc[0]
+            bounds = county["geometry"].bounds
+            planned_jobs.append(
+                (
+                    state,
+                    county,
+                    (float(bounds[1]), float(bounds[0]), float(bounds[3]), float(bounds[2])),
+                )
+            )
+
+    if not plans:
+        raise SystemExit("no state had both district weights and matched counties")
+
+    # One global allocation over every district: a floor of one field per
+    # district, then the rest proportional to district production. Doing this at
+    # the district level (instead of allocating states first) is what actually
+    # guarantees the floor, since production is not evenly spread inside a state.
+    district_weights = {
+        (state, key): float(weight)
+        for state, plan in plans.items()
+        for key, weight in plan["weights"].items()
+    }
+    district_allocation = _largest_remainder_with_floor(
+        args.field_count, district_weights, floor=1
     )
-    if not state_acres and county_source == "nass":
-        state_acres = state_area_planted_api(
-            key=key, commodity=crop.nass_commodity, year=args.nass_year
-        )
-    missing = [s for s in states if s not in state_acres]
-    if missing and county_source == "nass":
-        print(f"  no cached NASS state record for {missing}; querying {args.nass_year - 1}")
-        fallback = state_area_planted_api(
-            key=key, commodity=crop.nass_commodity, year=args.nass_year - 1
-        )
-        for state in missing:
-            state_acres[state] = fallback.get(state, 0.0)
-    if missing and county_source != "nass":
-        raise SystemExit(
-            f"cached NASS table has no {crop.label.lower()} state record for {missing}; "
-            "run scripts/ingest/download_nass_stats.py or supply NASS_API_KEY"
-        )
-    allocation = _largest_remainder(args.field_count, {s: state_acres.get(s, 0.0) for s in states})
-    print(f"  county source: {county_source}")
-    for state in states:
-        print(f"  {state}: {state_acres.get(state, 0):>12,.0f} ac -> {allocation[state]:>3} fields")
+    state_allocation: dict[str, dict[str, int]] = {
+        state: {key: district_allocation[(state, key)] for key in plan["weights"]}
+        for state, plan in plans.items()
+    }
 
-    # Plan counties per state first, then warm the CSB cache in parallel: each
-    # county read is an independent remote parquet scan, so threads overlap the
-    # network and decode work.
-    plans: dict[str, pd.DataFrame] = {}
-    for state in states:
-        if allocation[state] <= 0:
-            continue
-        if county_source == "nass":
-            county_frame = county_area_planted_api(
-                key=key,
-                commodity=crop.nass_commodity,
-                state=state,
-                year=args.nass_year,
-                value_column=value_column,
-            )
-        else:
-            county_frame = county_frame_from_panel(
-                reference_grower=args.county_reference_grower,
-                state=state,
-                value_column=value_column,
-            )
-        if county_frame.empty:
-            print(f"  {state}: no county NASS records, skipping")
-            continue
-        state_counties = counties[
-            counties["state_fips"].astype(str).str.zfill(2) == STATE_FIPS[state]
-        ]
-        state_counties = state_counties.assign(
-            county_key=state_counties["county_name"].map(_county_key)
+    print(
+        f"District design: {len(district_weights)} districts across {len(plans)} states, "
+        f"{args.field_count} fields (floor 1 per district, remainder by production)"
+    )
+    for state, plan in plans.items():
+        allocation = state_allocation[state]
+        print(
+            f"  {state}: {plan['districts']['production_weight'].sum():>13,.0f} bu -> "
+            f"{sum(allocation.values()):>3} fields across {len(allocation)} districts"
         )
-        merged = county_frame.merge(
-            state_counties[["county_key", "county_fips", "county_name", "geometry"]],
-            on="county_key",
-            how="inner",
-            suffixes=("", "_geo"),
-        )
-        merged = merged.sort_values(value_column, ascending=False).head(args.counties_per_state)
-        if merged.empty:
-            print(f"  {state}: NASS counties did not match the county layer, skipping")
-            continue
-        plans[state] = merged
 
-    jobs: list[tuple[str, pd.Series, tuple[float, float, float, float]]] = []
-    for state, merged in plans.items():
-        for _, row in merged.iterrows():
-            bounds = row["geometry"].bounds
-            jobs.append(
-                (state, row, (float(bounds[1]), float(bounds[0]), float(bounds[3]), float(bounds[2])))
-            )
     pending = [
         job
-        for job in jobs
-        if not _cache_path(
-            crop, job[0], str(job[1]["county_fips"]).zfill(3)
-        ).exists()
+        for job in planned_jobs
+        if not _cache_path(crop, job[0], str(job[1]["county_fips"]).zfill(3)).exists()
     ]
+
+    if args.plan_only:
+        for state, plan in plans.items():
+            allocation = state_allocation[state]
+            print(f"  {state}:")
+            for _, district in plan["districts"].sort_values(
+                "production_weight", ascending=False
+            ).iterrows():
+                print(
+                    f"    {district['district']:<22} "
+                    f"{district['production_weight']:>13,.0f} bu "
+                    f"-> {allocation[district['district_key']]:>2} fields "
+                    f"({district['counties']} counties, {district['weight_basis']})"
+                )
+        print(
+            f"  {len(pending)} of {len(planned_jobs)} district counties are not cached yet"
+        )
+        return 0
+
     if pending:
         print(f"Reading CSB candidates for {len(pending)} counties with {args.workers} workers")
 
         def _warm(job: tuple[str, pd.Series, tuple[float, float, float, float]]) -> None:
             state, row, bbox = job
-            # The hosted parquet is a remote HTTP file; a dropped connection must
-            # not kill a 45-county sweep. Retry, and leave the county uncached so
-            # a rerun picks it up.
             last: Exception | None = None
             for attempt in range(1, 4):
                 try:
@@ -547,7 +655,10 @@ def main(argv: list[str] | None = None, *, default_crop: str = "soybean") -> int
                     return
                 except Exception as exc:  # noqa: BLE001 - network/decode retry
                     last = exc
-                    print(f"    {state} {row['county_name']} attempt {attempt} failed: {type(exc).__name__}")
+                    print(
+                        f"    {state} {row['county_name']} attempt {attempt} failed: "
+                        f"{type(exc).__name__}"
+                    )
                     time.sleep(5.0 * attempt)
             print(f"    {state} {row['county_name']} skipped: {last}")
 
@@ -556,114 +667,46 @@ def main(argv: list[str] | None = None, *, default_crop: str = "soybean") -> int
 
     selected: list[dict[str, Any]] = []
     design: dict[str, Any] = {}
-
-    for state in states:
-        want = allocation[state]
-        merged = plans.get(state)
-        if want <= 0 or merged is None or merged.empty:
+    for state, plan in plans.items():
+        allocation = state_allocation[state]
+        if sum(allocation.values()) <= 0:
             continue
-
-        county_weights = {str(row["county_key"]): float(row[value_column]) for _, row in merged.iterrows()}
-        county_allocation = _largest_remainder(want, county_weights)
-        print(
-            f"  {state}: {len(merged)} counties "
-            + ", ".join(
-                f"{row['county_name']}({county_allocation[str(row['county_key'])]})"
-                for _, row in merged.iterrows()
-            )
+        state_fields, state_design = _sample_state(
+            crop=crop,
+            args=args,
+            state=state,
+            allocation=allocation,
+            districts=plan["districts"],
+            counties=plan["counties"],
         )
-
-        state_fields: list[dict[str, Any]] = []
-        for _, row in merged.iterrows():
-            take = county_allocation[str(row["county_key"])]
-            if take <= 0:
-                continue
-            bounds = row["geometry"].bounds
-            bbox = (float(bounds[1]), float(bounds[0]), float(bounds[3]), float(bounds[2]))
-            candidates = _safe_candidates(
-                crop=crop,
-                state=state,
-                county_row=row,
-                bbox=bbox,
-                min_acres=args.min_acres,
-                max_acres=args.max_acres,
-                refresh=args.refresh,
-            )
-            if candidates.empty:
-                print(f"    {row['county_name']}: no {crop.label.lower()} candidates in size band")
-                continue
-            pick = candidates.sample(n=min(take, len(candidates)), random_state=args.seed).copy()
-            for _, field in pick.iterrows():
-                state_fields.append(
-                    {
-                        "field_id": field["field_id"],
-                        "csb_id": field["csb_id"],
-                        "state": state,
-                        "county": row["county_name"],
-                        "county_fips": str(row["county_fips"]).zfill(3),
-                        "area_acres": float(field["area_acres"]),
-                        "csb_crop": field["crop"],
-                        "geometry": field["geometry"],
-                    }
-                )
-        # Top up a short state from the remaining candidates before moving on.
-        if len(state_fields) < want:
-            shortfall = want - len(state_fields)
-            extra: list[dict[str, Any]] = []
-            for _, row in merged.iterrows():
-                bounds = row["geometry"].bounds
-                bbox = (float(bounds[1]), float(bounds[0]), float(bounds[3]), float(bounds[2]))
-                candidates = _safe_candidates(
-                    crop=crop,
-                    state=state,
-                    county_row=row,
-                    bbox=bbox,
-                    min_acres=args.min_acres,
-                    max_acres=args.max_acres,
-                    refresh=False,
-                )
-                used = {f["field_id"] for f in state_fields}
-                spare = candidates[~candidates["field_id"].isin(used)]
-                if spare.empty:
-                    continue
-                for _, field in spare.sample(n=min(shortfall - len(extra), len(spare)), random_state=args.seed + 7).iterrows():
-                    extra.append(
-                        {
-                            "field_id": field["field_id"],
-                            "csb_id": field["csb_id"],
-                            "state": state,
-                            "county": row["county_name"],
-                            "county_fips": str(row["county_fips"]).zfill(3),
-                            "area_acres": float(field["area_acres"]),
-                            "csb_crop": field["crop"],
-                            "geometry": field["geometry"],
-                        }
-                    )
-                if len(extra) >= shortfall:
-                    break
-            state_fields.extend(extra)
-
         selected.extend(state_fields)
         design[state] = {
-            "state_acres": float(state_acres.get(state, 0.0)),
-            "fields_requested": want,
+            "districts": state_design,
+            "fields_requested": int(sum(allocation.values())),
             "fields_selected": len(state_fields),
-            "counties": [
-                {
-                    "county": row["county_name"],
-                    "county_fips": str(row["county_fips"]).zfill(3),
-                    value_column: float(row[value_column]),
-                    "fields": county_allocation[str(row["county_key"])],
-                }
-                for _, row in merged.iterrows()
-            ],
+            "district_production_bu": float(plan["districts"]["production_weight"].sum()),
         }
 
     if not selected:
-        raise SystemExit("No fields selected; check NASS access and county coverage")
+        raise SystemExit("No fields selected; check district and county coverage")
 
     frame = gpd.GeoDataFrame(selected, geometry="geometry", crs="EPSG:4326")
     frame = frame.drop_duplicates(subset=["field_id"]).reset_index(drop=True)
+    written = len(frame)
+    if written != args.field_count:
+        print(
+            f"  warning: wrote {written} of {args.field_count} requested fields "
+            "(some district county frames were short)"
+        )
+
+    # The floor is the whole point of the design: fail loudly if any district in
+    # the frame ends up with no field.
+    for state, payload in design.items():
+        missing = [
+            d["district"] for d in payload["districts"] if d["fields_selected"] == 0
+        ]
+        if missing:
+            raise SystemExit(f"{state} districts without a field: {missing}")
 
     grower_dir = DATA_ROOT / "growers" / grower_slug
     (grower_dir / "manifests").mkdir(parents=True, exist_ok=True)
@@ -673,8 +716,8 @@ def main(argv: list[str] | None = None, *, default_crop: str = "soybean") -> int
                 "grower_slug": grower_slug,
                 "display_name": crop.display_name,
                 "notes": (
-                    f"Stratified random panel of USDA CSB {crop.label.lower()} fields across "
-                    "the Midwest; sampled by scripts/ingest/bootstrap_us_crop_panel.py"
+                    f"District-stratified random panel of USDA CSB {crop.label.lower()} fields "
+                    "across the Midwest; sampled by scripts/ingest/bootstrap_us_crop_panel.py"
                 ),
             },
             indent=2,
@@ -682,7 +725,6 @@ def main(argv: list[str] | None = None, *, default_crop: str = "soybean") -> int
         encoding="utf-8",
     )
 
-    written = 0
     for state, group in frame.groupby("state"):
         farm_slug = f"{grower_slug}-{state.lower()}"
         farm_dir = grower_dir / "farms" / farm_slug
@@ -703,7 +745,17 @@ def main(argv: list[str] | None = None, *, default_crop: str = "soybean") -> int
             encoding="utf-8",
         )
         out = group[
-            ["field_id", "county", "county_fips", "state", "csb_crop", "area_acres", "csb_id", "geometry"]
+            [
+                "field_id",
+                "county",
+                "county_fips",
+                "district",
+                "state",
+                "csb_crop",
+                "area_acres",
+                "csb_id",
+                "geometry",
+            ]
         ].rename(columns={"csb_crop": "crop"})
         # Downstream ingest (CDL, soil, weather) keys state coverage off
         # ``state_fips``; without it every farm silently falls back to Iowa.
@@ -713,13 +765,7 @@ def main(argv: list[str] | None = None, *, default_crop: str = "soybean") -> int
         pd.DataFrame({"field_id": out["field_id"], "field_slug": out["field_id"]}).to_csv(
             farm_dir / "manifests" / "field-inventory.csv", index=False
         )
-        written += len(out)
 
-    county_rule = (
-        f"top {args.counties_per_state} NASS {crop.label.lower()} counties (county area planted)"
-        if county_source == "nass"
-        else f"counties reused from {args.county_reference_grower} (no NASS county key)"
-    )
     panel_manifest = {
         "grower_slug": grower_slug,
         "created_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
@@ -728,18 +774,19 @@ def main(argv: list[str] | None = None, *, default_crop: str = "soybean") -> int
             "states": states,
             "field_count_requested": args.field_count,
             "field_count_written": int(written),
-            "counties_per_state": args.counties_per_state,
             "min_acres": args.min_acres,
             "max_acres": args.max_acres,
             "seed": args.seed,
-            "nass_year": args.nass_year,
-            "county_source": county_source,
-            "county_reference_grower": (
-                args.county_reference_grower if county_source == "panel" else None
-            ),
+            "district_year": args.district_year,
+            "county_year": args.county_year,
             "allocation_rule": (
-                f"state allocation proportional to NASS {crop.label.lower()} area planted "
-                f"(largest remainder); {county_rule}"
+                "one field minimum per NASS agricultural district, then remaining fields "
+                "proportional to district production (largest remainder)"
+            ),
+            "weights": "NASS district production (bushels), census vintage",
+            "county_rule": (
+                "within a district, the county with the most planted acres of the crop "
+                "supplies candidates; fall back to the next county if it is short"
             ),
             "field_source": "USDA NASS Crop Sequence Boundaries via FIBOA GeoParquet",
             "crop_filter": (
@@ -773,7 +820,7 @@ def main(argv: list[str] | None = None, *, default_crop: str = "soybean") -> int
                 "--core-only",
                 "--skip-dem-terrain",
                 "--cdl-latest-year",
-                str(args.nass_year),
+                str(args.county_year),
                 "--cdl-window-years",
                 "5",
             ]

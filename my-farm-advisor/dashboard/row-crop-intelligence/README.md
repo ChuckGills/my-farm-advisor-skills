@@ -1,6 +1,6 @@
 # Row Crop Intelligence Dashboard
 
-A grower-level, US-wide read from a commodities-trading desk: **two 100-field
+A grower-level, US-wide read from a commodities-trading desk: **two 180-field
 panels** — one soybean, one corn — across nine Midwest states, with Sentinel-2
 NDVI and NASA POWER weather for five seasons, SSURGO soil resilience, USDA NASS
 condition and production, and the CBOT front-month board in one Streamlit app.
@@ -29,10 +29,11 @@ comparison rather than two differently built samples.
 | | Soybean panel | Corn panel |
 |---|---|---|
 | Grower | `us-soy-panel` | `us-corn-panel` |
-| Fields | 100 USDA CSB soybean fields, 40–1,000 acres | 100 USDA CSB corn fields, 40–1,000 acres |
-| Acres | 10,919 | 10,434 |
+| Fields | 180 USDA CSB soybean fields, 40–1,000 acres | 180 USDA CSB corn fields, 40–1,000 acres |
+| Acres | 16,450 | 17,900 |
 | Crop filter | CSB label contains `soybean` | CSB label is exactly `Corn` (field corn only) |
-| Allocation | Proportional to NASS 2025 soybean area planted | Proportional to NASS 2025 corn area planted |
+| Allocation | 1 field per NASS ag district, remainder by district production | same rule |
+| Districts | 76 soybean districts across the nine states | 79 corn districts |
 | States | IA, IL, IN, MN, MO, NE, OH, SD, WI | same nine |
 | Seasons | 2021–2025 | 2021–2025 |
 | Sampling | Seeded RNG (42); full draw in `panel_sample.json` | same seed and size band |
@@ -42,10 +43,13 @@ GeoParquet collection. Each grower holds one farm per state, so "all fields for
 a grower" is a real query rather than a single demo farm. Two full-design
 details worth knowing:
 
-- **County frame.** Every state samples its top five counties for the crop
-  (NASS county area planted) when a NASS key is configured. The soy panel's
-  five are cached; the corn panel reuses the soy panel's county frame only in a
-  keyless rebuild, and `panel_sample.json` records which rule ran.
+- **Every NASS ag district is represented.** The frame is the agricultural
+  district geography (the same districts NASS reports production for), the floor
+  is one field per district, and the remaining fields are weighted by district
+  production. Quick Stats only publishes district rows for Census of
+  Agriculture years, so the weights are the 2019 census vintage while district
+  membership comes from the 2025 county rows. `panel_sample.json` records the
+  weight, basis, and county source for every district.
 - **Rotation is real.** Corn and soybean fields alternate in the CSB rotation,
   so a "corn field" is corn ground, not ground that only ever grew corn. CDL
   assigns the season-by-season crop used in every chart.
@@ -152,7 +156,8 @@ dashboard environment is needed.
 | `app/data.py` | Runtime table, boundary, and panel-design loaders, cached |
 | `app/.streamlit/config.toml` | Dashboard theme |
 | `../../data-pipeline/src/scripts/row_crop_intelligence/` | Table builders: panel, soil, risk, market, NASS, figures |
-| `../../data-pipeline/src/scripts/ingest/bootstrap_us_crop_panel.py` | Crop-agnostic 100-field sampler |
+| `../../data-pipeline/src/scripts/ingest/bootstrap_us_crop_panel.py` | Crop-agnostic district-stratified panel sampler |
+| `../../data-pipeline/src/scripts/ingest/download_nass_district_stats.py` | NASS ag-district and county crop stats pull |
 | `../../data-pipeline/src/scripts/ingest/download_futures_prices.py` | Yahoo front-month pull |
 | `../../data-pipeline/src/scripts/ingest/download_nass_stats.py` | NASS condition and production pull |
 

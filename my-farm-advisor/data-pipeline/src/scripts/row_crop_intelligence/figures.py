@@ -35,6 +35,7 @@ import matplotlib  # noqa: E402
 
 matplotlib.use("Agg")
 import matplotlib.dates as mdates  # noqa: E402
+import matplotlib.patheffects as pe  # noqa: E402
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
@@ -249,12 +250,13 @@ def panel_risk_map(grower: str = "us-soy-panel") -> Path:
             continue
         point = visible.representative_point()
         # Keep the label off the dots: try the state's visible centre, then a
-        # ring of nearby offsets, and take the roomiest spot.
-        best = (np.inf, point.x, point.y)
+        # wider ring of nearby offsets, and take the roomiest spot. A white
+        # stroke keeps the code readable even where a dot is unavoidable.
+        best = (-np.inf, point.x, point.y)
         for dx, dy in [(0.0, 0.0)] + [
             (r * np.cos(a), r * np.sin(a))
-            for r in (0.32, 0.55)
-            for a in np.linspace(0.0, 2.0 * np.pi, 8, endpoint=False)
+            for r in (0.32, 0.55, 0.85, 1.15)
+            for a in np.linspace(0.0, 2.0 * np.pi, 12, endpoint=False)
         ]:
             x, y = point.x + dx, point.y + dy
             if not (xlim[0] < x < xlim[1] and ylim[0] < y < ylim[1]):
@@ -270,8 +272,9 @@ def panel_risk_map(grower: str = "us-soy-panel") -> Path:
             fontsize=15,
             fontweight="bold",
             color="#4A5561",
-            alpha=0.45,
-            zorder=3,
+            alpha=0.55,
+            zorder=5,
+            path_effects=[pe.withStroke(linewidth=4.0, foreground="#F5F6F7")],
         )
 
     acres = float(frame["acres"].sum())
@@ -361,7 +364,7 @@ def season_signal(grower: str = "us-soy-panel") -> Path:
     meta = _panel(grower)
     risk = read_table("field_risk.csv")
     board = read_table("field_board.csv")
-    # The committed figure is the 100-field panel, not the whole runtime.
+    # The committed figure is the panel grower, not the whole runtime.
     risk = risk[risk["grower"] == grower]
     board = board[board["grower"] == grower]
 

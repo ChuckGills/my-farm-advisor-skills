@@ -36,39 +36,60 @@ Outputs:
 | `shared/nass/nass_condition_weekly.csv` | state weekly condition ratings |
 | `shared/nass/nass_state_annual.csv` | state yield, production, planted and harvested acres |
 
+The district-stratified panel also caches its frame and weights:
+
+| Path | Contents |
+|---|---|
+| `shared/nass/nass_district_annual.csv` | ag-district production and planted acres (2019 census vintage) |
+| `shared/nass/nass_county_annual.csv` | county planted acres plus the district each county belongs to (2025) |
+| `shared/nass/district_metadata.json` | pull time, source, years, and the census-vintage note |
+| `shared/nass/district_manifest.json` | row counts and district/county coverage per state |
+
 `NASS_API_KEY` is required for the NASS pull and must never be committed. The
 futures pull is keyless but unofficial; it is continuous front-month only.
 
-## 2. Sample the two 100-field panels
+## 2. Sample the two 180-field panels
 
 One sampler builds both panels; `--crop` picks the crop, grower slug, NASS
-commodity, and CSB label filter.
+commodity, and CSB label filter. First pull the NASS district and county tables
+that supply the district frame and weights (needs a key, cached for later runs):
 
 ```bash
-NASS_API_KEY=... "$PY" scripts/ingest/bootstrap_us_crop_panel.py \
-  --crop soybean --field-count 100 --counties-per-state 5 --workers 4
+NASS_API_KEY=... "$PY" scripts/ingest/download_nass_district_stats.py \
+  --district-year 2019 --county-year 2025
 
-NASS_API_KEY=... "$PY" scripts/ingest/bootstrap_us_crop_panel.py \
-  --crop corn --field-count 100 --counties-per-state 5 --workers 4
+"$PY" scripts/ingest/bootstrap_us_crop_panel.py \
+  --crop soybean --field-count 180 --workers 4
+
+"$PY" scripts/ingest/bootstrap_us_crop_panel.py \
+  --crop corn --field-count 180 --workers 4
 ```
 
 Each run writes one grower (`us-soy-panel`, `us-corn-panel`) with one farm per
-state. Sampling is deterministic (seed 42) and documented in the grower's
-`manifests/panel_sample.json`: state allocation by NASS planted acres for the
-crop, top counties per state, then a random draw of USDA CSB polygons between 40
-and 1,000 acres. Corn requires the exact CSB label `Corn` so popcorn and sweet
-corn are excluded; soybeans keeps the substring match so double-cropped ground
-counts.
+state. The design is stratified by **NASS agricultural district**:
 
-State allocation reads the cached `shared/nass/nass_state_annual.csv`, so it
-costs no API calls. County allocation uses Quick Stats and needs
-`NASS_API_KEY`; without a key, `--county-source panel` reuses the soybean
-panel's county frame and records that choice in `panel_sample.json`.
+- Every district in the nine states gets at least one field, so no part of the
+  belt is structurally missing from the panel.
+- The remaining fields are allocated across districts proportional to NASS
+  district production (largest-remainder rounding), so high-output districts get
+  more fields.
+- Within a district, the county with the most planted acres of the crop supplies
+  the candidates, and fields are drawn with a seeded RNG (seed 42). Corn
+  requires the exact CSB label `Corn` so popcorn and sweet corn are excluded;
+  soybeans keeps the substring match so double-cropped ground counts.
 
-County candidate scans are cached under `shared/panel_cache/` as
-`csb_<crop>_<state>_<fips>.geojson`, so a corn run never silently reuses
-soybean candidates. The original crop-agnostic soybean cache is still read for
-soybeans.
+Quick Stats only publishes the ag-district geography for Census of Agriculture
+years, so the production shares are the 2019 census vintage while the
+county-to-district map and county weights come from the current season's county
+rows. Districts that exist today but not in the census table take a share of
+NASS's "other districts" residual (or area × the state's census yield when there
+is no residual); `panel_sample.json` records the basis per district.
+
+`--plan-only` prints the district allocation and county counts without reading
+any CSB data — use it to check a change before a long run. Candidate scans are
+cached under `shared/panel_cache/` as
+`csb_<crop>_<state>_<fips>.geojson`, so a rerun of either crop is cheap and a
+corn run never silently reuses soybean candidates.
 
 ## 3. Run the farm pipeline per state farm
 

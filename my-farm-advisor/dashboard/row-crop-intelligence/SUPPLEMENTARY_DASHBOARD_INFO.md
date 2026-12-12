@@ -18,9 +18,11 @@ signal agree with the price action and the official USDA numbers?
 The result is **Row Crop Intelligence**, a Streamlit dashboard over two
 grower-level, US-wide panels — one soybean, one corn:
 
-- **Two 100-field panels** sampled across the same nine Midwest states (IA, IL,
-  IN, MN, MO, NE, OH, SD, WI), each stratified by NASS planted acres for its crop
-  and drawn with a seeded RNG from the USDA Crop Sequence Boundaries product.
+- **Two 180-field panels** sampled across the same nine Midwest states (IA, IL,
+  IN, MN, MO, NE, OH, SD, WI). The frame is the NASS agricultural-district
+  geography: every district is guaranteed at least one field, and the remaining
+  fields are weighted by district production. Fields are drawn with a seeded RNG
+  from the USDA Crop Sequence Boundaries product.
 - **Five seasons (2021–2025)** of Sentinel-2 NDVI and NASA POWER weather per
   field, plus SSURGO soil properties and CDL crop history.
 - **A market layer** from continuous front-month CBOT futures (corn, Chicago and
@@ -34,8 +36,9 @@ Each panel is deliberately grower-shaped: one grower (`us-soy-panel`,
 `us-corn-panel`) with one farm per state, so the app can answer "show me all of
 this grower's fields" and still roll up to a national view. The two panels share
 the states, seasons, seed, size band, risk formula, and soil scoring, so the
-panel selector compares two crops under one method. The three demo growers stay
-in the runtime for regression checks but are hidden from the app.
+panel selector compares two crops under one method. The three demo growers used
+during development are archived outside the runtime `growers/` tree, and the app
+uses a panel allowlist so only the two panel growers appear.
 
 Everything is reproducible from committed scripts. No raw data, rasters, or
 generated tables are committed; the dashboard reads them from the runtime.
@@ -44,7 +47,7 @@ generated tables are committed; the dashboard reads them from the runtime.
 
 | Dataset | Source | Coverage | Role |
 |---|---|---|---|
-| Field boundaries | USDA NASS Crop Sequence Boundaries via the FIBOA GeoParquet collection (CC-BY-4.0 / USDA public) | 2 × 100 fields, 40–1,000 ac, soybean- and corn-labelled | The panels themselves |
+| Field boundaries | USDA NASS Crop Sequence Boundaries via the FIBOA GeoParquet collection (CC-BY-4.0 / USDA public) | 2 × 180 fields, 40–1,000 ac, soybean- and corn-labelled | The panels themselves |
 | Sentinel-2 NDVI | Copernicus Sentinel-2 L2A, cloud-masked with the scene classification layer | 2021–2025 seasons, 1 Apr–31 Oct | Canopy vigor |
 | NASA POWER weather | NASA POWER daily data through the existing farm pipeline | 2021–2025, same season | Rainfall, GDD, heat, dry spells |
 | SSURGO soil | USDA SSURGO via the farm pipeline | Current survey, 0–30 cm topsoil | Soil Resilience Score |
@@ -121,9 +124,9 @@ beside the latest state production snapshot.
 
 ### Methods
 
-Index definitions, weights, the selected panel's design record (states, counties,
-seed, crop filter, county-source rule), the deliberate limits, and the build
-manifest with row counts and timestamps.
+Index definitions, weights, the selected panel's design record (states, districts,
+field allocation, seed, crop filter, county-source rule), the deliberate limits,
+and the build manifest with row counts and timestamps.
 
 ### Interactivity
 
@@ -134,108 +137,111 @@ stretch goals for filters and time-series interactivity.
 
 ## 4. Analytical interpretation
 
-The two panels are 100 fields each: 10,919 soybean acres and 10,434 corn acres
-across nine states that planted 78% of the 2026 US corn crop and 73% of the
-soybean crop (NASS state snapshot). They are independent stratified draws from
-the same counties, not paired fields on the same ground. I read them as a set of
-field-level observations that should agree with the official numbers rather than
-replace them.
+The two panels are 180 fields each: 16,450 soybean acres and 17,900 corn acres
+across nine states that produced about 76% of the 2025 US corn crop and 74% of
+the soybean crop (NASS state production). Each panel is a district-stratified
+sample — every NASS agricultural district in the nine states is represented, and
+the rest of the fields follow district production — so the draw carries the
+belt's geography rather than a few favoured counties. The two crops are
+independent draws from the same districts, not paired fields on the same ground.
+I read them as a set of field-level observations that should agree with the
+official numbers rather than replace them.
 
-### One weather story, two crops, and 2025 was the easy year
+### Corn got the easy year; soybeans did not
 
 | Panel | Metric | 2021 | 2022 | 2023 | 2024 | 2025 |
 |---|---|---|---|---|---|---|
-| Soybean | Supply risk | 35.2 | 36.4 | 37.3 | 39.2 | 31.6 |
-| Soybean | Peak NDVI | 0.69 | 0.53 | 0.52 | 0.49 | 0.49 |
-| Soybean | Rain (% normal) | 107 | 90 | 85 | 105 | 112 |
-| Soybean | Days ≥ 35 °C | 7.4 | 8.0 | 8.9 | 5.5 | 2.5 |
-| Soybean | Elevated + high | 13 | 10 | 9 | 17 | 3 |
-| Corn | Supply risk | 36.9 | 38.9 | 32.3 | 36.5 | 30.7 |
-| Corn | Peak NDVI | 0.71 | 0.50 | 0.50 | 0.50 | 0.52 |
-| Corn | Rain (% normal) | 104 | 90 | 86 | 107 | 114 |
-| Corn | Days ≥ 35 °C | 9.2 | 11.5 | 10.5 | 6.1 | 3.2 |
-| Corn | Elevated + high | 10 | 16 | 13 | 10 | 6 |
+| Soybean | Supply risk | 33.7 | 34.8 | 36.2 | 38.9 | 36.6 |
+| Soybean | Peak NDVI | 0.70 | 0.53 | 0.52 | 0.51 | 0.49 |
+| Soybean | Rain (% normal) | 106 | 88 | 86 | 108 | 113 |
+| Soybean | Days ≥ 35 °C | 6.9 | 10.8 | 10.9 | 6.0 | 4.1 |
+| Soybean | Elevated + high | 11 | 24 | 16 | 21 | 9 |
+| Corn | Supply risk | 32.7 | 36.0 | 34.0 | 39.6 | 31.6 |
+| Corn | Peak NDVI | 0.72 | 0.53 | 0.51 | 0.50 | 0.51 |
+| Corn | Rain (% normal) | 105 | 88 | 87 | 107 | 113 |
+| Corn | Days ≥ 35 °C | 7.4 | 12.5 | 11.5 | 6.6 | 4.6 |
+| Corn | Elevated + high | 15 | 23 | 15 | 29 | 11 |
 
-2025 is the lowest-risk season in both panels: 31.6 for soybeans against a 39.2
-peak in 2024, and 30.7 for corn against 38.9 in 2022. The decomposition says
-why. Weather stress fell to 0.24 (soy) and 0.25 (corn), while soil vulnerability
-was flat at 0.23 and 0.22. Both panels got a cool, wet summer — 2.5 and 3.2 hot
-days, 112% and 114% of normal rainfall — and neither got a dramatically better
-canopy: soybean NDVI held at 0.49, corn rose only to 0.52 from 0.50.
+2024 is the high-risk season in both panels (38.9 soy, 39.6 corn): rainfall was
+close to normal but heat and dry spells pushed weather stress to 0.46 in both.
+2025 was cool and wet in both panels — 4.1 and 4.6 hot days, 113% of normal
+rainfall — and weather stress fell to 0.26 (soy) and 0.27 (corn). Soil
+vulnerability was flat at 0.25 and 0.23.
 
-So the 0.9-point gap between the panels in 2025 is canopy, not weather, and it is
-small. Corn's crop-health deficit was 0.41 against 0.43 for soybeans, on
-essentially the same weather. A sub-point difference is not a crop ranking. The
-weather leg is the one that swings: both panels would give back most of the 2025
-gain in a 2023-style summer, when weather stress was 0.41–0.42 against 0.24–0.25.
-That took soybean risk to 37.3, but corn only to 32.3, because corn's canopy held
-a 0.30 health deficit that year against 0.43 for soybeans.
+The panels part company on the crop-health leg. Corn's canopy deficit fell to
+0.40, close to its five-year middle, so corn's acreage-weighted risk dropped to
+31.6, the lowest season in the window. Soybean's canopy deficit rose to 0.53,
+its worst of the five years, and soybean risk held at 36.6 — second only to
+2024. On the same weather, the soybean canopy underperformed its own cohort
+while corn held its line. That 5.0-point gap (36.6 against 31.6) is the largest
+cross-crop difference in the window and the one result that does not fit a
+simple "crops move together" read.
 
-2023 is the clearest crop split in the window. Rainfall was 85–86% of normal and
-heat was 8.9–10.5 days in both panels, yet corn risk fell to 32.3 while soybean
-risk rose to 37.3. The crop-health leg explains it: corn's canopy held a 0.30
-deficit against its own cohort while soybeans sat at 0.43. Absolute NDVI was the
-same 0.50–0.52. Because the health leg is scored inside each crop-year cohort,
-that says corn held up relative to other corn, not that corn was greener than
-soybeans.
+The 2023 season is the mirror image. Rain was 86–87% of normal and heat ran
+10.9–11.5 days in both panels, yet corn risk was 34.0 against 36.2 for soybeans
+mostly through the weather leg; the canopy deficits were close (0.32 corn,
+0.37 soy). So the index is not telling one fixed crop story: corn's weak year
+was heat-driven (2024), soybeans' weak year was canopy-driven (2025).
 
 ### The panels disagree about where the risk is
 
 | State | Soy risk | Corn risk | Soy NDVI | Corn NDVI | Soy acres | Corn acres |
 |---|---|---|---|---|---|---|
-| SD | 46.2 | 40.1 | 0.42 | 0.49 | 934 | 1,119 |
-| MN | 43.8 | 29.3 | 0.39 | 0.50 | 1,447 | 1,464 |
-| OH | 39.4 | 43.8 | 0.46 | 0.46 | 734 | 332 |
-| MO | 38.1 | 36.9 | 0.50 | 0.49 | 859 | 583 |
-| IA | 27.2 | 24.3 | 0.50 | 0.55 | 2,198 | 2,153 |
-| IN | 26.9 | 30.1 | 0.52 | 0.52 | 1,148 | 629 |
-| IL | 26.4 | 25.5 | 0.52 | 0.55 | 2,244 | 1,683 |
-| WI | 24.4 | 30.3 | 0.53 | 0.52 | 221 | 506 |
-| NE | 18.9 | 34.1 | 0.59 | 0.52 | 1,130 | 1,961 |
+| SD | 54.6 | 41.1 | 0.40 | 0.46 | 1,617 | 1,624 |
+| MN | 44.2 | 29.2 | 0.42 | 0.51 | 1,880 | 2,459 |
+| WI | 39.6 | 29.5 | 0.46 | 0.51 | 937 | 726 |
+| OH | 36.0 | 35.9 | 0.48 | 0.48 | 1,125 | 1,133 |
+| IL | 36.0 | 30.8 | 0.49 | 0.50 | 2,625 | 2,695 |
+| IA | 32.6 | 28.4 | 0.51 | 0.51 | 3,143 | 3,570 |
+| IN | 31.6 | 30.6 | 0.51 | 0.51 | 1,999 | 1,515 |
+| NE | 30.6 | 34.2 | 0.55 | 0.52 | 1,810 | 2,905 |
+| MO | 28.0 | 27.1 | 0.57 | 0.57 | 1,315 | 1,272 |
 
-Soybean risk is a northwest story: SD at 46.2 and MN at 43.8 on NDVI 0.39–0.42,
-with NE the low at 18.9 and NDVI 0.59. Corn risk is an eastern story: OH at 43.8,
-then SD 40.1 and MO 36.9; its lows are IA 24.3 and IL 25.5 on NDVI 0.55.
+Soybean risk is a northern story: SD at 54.6 on NDVI 0.40 and MN at 44.2 on
+0.42, both wet in rainfall terms (117% and 116% of normal) but clearly behind
+their own canopy norm. Corn risk is highest in SD (41.1) and OH (35.9), and its
+low is IA at 28.4. The soybean panel's calmest states are MO (28.0, NDVI 0.57)
+and NE (30.6, 0.55).
 
-The largest cross-panel disagreement is Minnesota — soybean risk 43.8 against
-corn 29.3 — and the NDVI values (0.39 versus 0.50) show that it is field
-placement, not crop physiology. The two panels sampled different fields inside
-the same soybean-weighted counties. That caveat is literal in this build: with no
-NASS county key configured, the corn panel reused the soybean panel's county
-frame, so corn fields are not drawn from corn-weighted counties. State
-comparisons are therefore geography plus crop, not a clean crop test.
+Minnesota is the largest cross-panel gap — soybean 44.2 against corn 29.2, NDVI
+0.42 against 0.51. Part of that is crop, part is geography: the two panels draw
+from different counties, because each district is represented by its
+highest-acreage county for that crop. State comparisons are therefore geography
+plus crop, not a controlled crop test.
 
-The worst fields sit on the southern and western fringe of the belt, and both
-panels name the same states. For soybeans: a 113-acre Missouri field at 58.2
-(NDVI 0.34, soil 56.9), a 66-acre South Dakota corn field at 56.9, and a 44-acre
-Minnesota soybean field at 56.8 (NDVI 0.28). For corn: a 41-acre Missouri field
-at 61.6 (NDVI 0.36, soil 47.8, at the bottom of both panels), an 81-acre Missouri
-field at 58.3, a 40-acre Minnesota alfalfa field at 57.8, and a 93-acre Ohio corn
-field at 55.6.
+The elevated band is where the risk sits. No field reaches the High band (>75)
+in 2025, and the worst fields are South Dakota and Minnesota:
+
+- Soybeans: a 51-acre South Dakota field at 65.5 (NDVI 0.31, soil 57.0), a
+  346-acre South Dakota field at 63.1, and a 62-acre South Dakota field at 61.6.
+- Corn: a 47-acre South Dakota field at 64.4, a 121-acre Minnesota field at 62.6
+  (soil 49.8), and an 89-acre Missouri field at 60.1 (soil 55.5).
 
 The band totals sharpen the comparison:
 
 | Panel | Low | Moderate | Elevated | High |
 |---|---|---|---|---|
-| Soybean | 60 fields / 7,269 ac | 37 / 3,427 | 3 / 224 | 0 / 0 |
-| Corn | 59 fields / 6,684 ac | 35 / 3,344 | 6 / 406 | 0 / 0 |
+| Soybean | 87 fields / 8,074 ac | 84 / 7,467 | 9 / 909 | 0 / 0 |
+| Corn | 118 fields / 12,319 ac | 51 / 4,807 | 11 / 773 | 0 / 0 |
 
-Corn's mean is lower but its tail is fatter: twice as many elevated fields and
-nearly twice the elevated acreage. For a desk, that distribution matters more
-than the average.
+Corn has the lower mean (32.4 against 36.4) and 69% of its acreage in the Low
+band against 49% for soybeans. The elevated tail is similar in size (11 fields
+against 9) but soybeans carries twice as much acreage in the Moderate band. For a
+desk that means the soybean book has more ground one bad week away from the next
+band up.
 
 ### Soil is a shared constraint, and it is not what separates the crops
 
-The Soil Resilience Score averages 75.1 (soy) and 76.5 (corn), with almost
-identical components: organic matter 79/82, available water capacity 69/70,
-drainage 63/65, pH 92/91, CEC 87/86. Drainage is the weak leg in both — 61 of 100
-soybean fields and 55 of 100 corn fields are somewhat poorly to very poorly
-drained. In a 112–114%-of-normal year that is waterlogging and denitrification
-exposure rather than drought, and it is the same weather pattern that produced
-the low risk index. The soil leg does not explain the gap between the crops; it
-sets the floor for both.
+The Soil Resilience Score averages 75.5 (soy) and 75.7 (corn), with almost
+identical components: organic matter 72.4/72.8, available water capacity
+71.5/72.1, drainage 70.0/70.2, pH 91.4/90.8, CEC 85.2/84.7. Drainage is the weak
+leg in both — 89 of 180 soybean fields and 78 of 180 corn fields are somewhat
+poorly to very poorly drained. In a 113%-of-normal year that is waterlogging and
+denitrification exposure rather than drought, and it is the same weather pattern
+that kept corn's risk index low. The soil leg sets the floor for both crops; it
+does not explain the 5-point gap.
 
-### The board agrees with soybeans in 2025 and disagrees on corn
+### The board disagrees with both panels in 2025, and soybean acreage still wins on price
 
 Soybeans closed at 1,266 ¢/bu on 2026-12-11, the 56th percentile of the last five
 years, up 23% year to date with 20-day volatility of 12.6% (15th percentile).
@@ -244,26 +250,26 @@ Corn is at 445 ¢ (36th percentile), Chicago wheat at 560 ¢ (31st), KC wheat at
 well above the 2.4 acreage pivot, and the board crush is $1.22/bu — a healthy
 margin that supports bean demand independent of the export book.
 
-The field signal agrees with that on soybeans in 2025 and disagrees on corn. The
-soybean panel ranked at the 52.4th vigor percentile while the May–October board
-rose 5.7%; the corn panel ranked 54.7 while the corn board fell 7.1%.
+The field signal agrees on soybeans and disagrees on corn. The soybean panel
+ranked at the 50.5th vigor percentile while the May–October board rose 5.7%; the
+corn panel ranked 50.4 while the corn board fell 7.1%.
 
-The more interesting result is how little the canopy moves. Across the ten
-panel-seasons the acreage-weighted vigor percentile stays inside 47–55:
+What matters is how little the canopy percentile moves. Across the ten
+panel-seasons it stays inside 48–51:
 
 | Panel | 2021 | 2022 | 2023 | 2024 | 2025 |
 |---|---|---|---|---|---|
-| Soybean vigor percentile | 48.6 | 50.1 | 50.5 | 46.9 | 52.4 |
-| Corn vigor percentile | 50.0 | 50.4 | 47.3 | 54.4 | 54.7 |
+| Soybean vigor percentile | 50.6 | 49.2 | 50.2 | 51.0 | 50.5 |
+| Corn vigor percentile | 48.9 | 50.7 | 50.3 | 48.4 | 50.4 |
 | Soybean May–Oct board | −20.8% | −15.9% | −11.5% | −15.0% | +5.7% |
 | Corn May–Oct board | −22.4% | −14.9% | −25.1% | −7.3% | −7.1% |
 
 In the same window the board moved between −25% and +6%. The field percentile
 does not track that: it sits near the middle of its cohort every season, so the
-above/below-median flag in the table is close to a coin flip, and six of the ten
-seasons land on opposite sides of the 50% / zero split. I report the flag rather
-than lean on it — the substantive finding is that a 20-point board slide and a
-2-point yield-side index slide are not the same event.
+above/below-median flag is close to a coin flip, and six of the ten seasons land
+on opposite sides of the 50% / zero split. I report the flag rather than lean on
+it — the substantive finding is that a 20-point board slide and a 2-point
+yield-side index slide are not the same event.
 
 That is the reason to keep the two views side by side instead of blending them
 into one score: the board was trading national and macro stories, while the belt
@@ -273,36 +279,39 @@ canopy this panel measures stayed near its own median.
 
 For the next marketing window the price still favours soybean acres: a 2.85
 ratio, a $1.22 crush, and soybeans in the 56th percentile of five years against
-corn's 36th. The physical case is now close to a tie (31.6 against 30.7), so the
-acreage argument rests on demand, not on corn being physically safer.
+corn's 36th. The physical case now argues the other way — corn at 31.6 against
+soybeans at 36.6, with 69% of corn acreage in the Low band — so the acreage
+argument rests on demand and the crush, not on corn being physically safer.
 
-The risk worth hedging is geographic and differs by crop. Corn's exposure is Ohio
-and the southern fringe (MO); the heart of the corn belt, IA and IL, is at 24–26
-risk with NDVI 0.55. Soybean exposure is the opposite corner: SD and MN canopy at
-0.39–0.42. If I could only watch one number it would be the elevated count rather
-than the mean — six corn fields and 406 acres against three soybean fields and
-224 acres.
+The risk worth hedging is geographic and differs by crop. Corn's exposure is
+South Dakota and Ohio; the heart of the corn belt, IA and IL, sits at 28–31 with
+NDVI 0.50–0.51. Soybean exposure is the northern tier — SD 54.6 and MN 44.2 on
+NDVI 0.40–0.42 — on ground that got 116–117% of normal rain, which reads as
+waterlogging and late canopy rather than drought. If I could only watch one
+number it would be the elevated count and its acreage: 11 corn fields and 773
+acres against 9 soybean fields and 909 acres.
 
 The gap between field and board is the other thing to watch. The corn board fell
-in all five seasons, while the corn panel's vigor percentile sat at or above
-median in four of them, by 4–5 points in 2024–25. Either the board is pricing a
-large national crop the panel cannot see at field scale, or the belt is stronger
-than the price implies. Both readings are testable next season.
+in all five seasons, while the corn panel's vigor percentile sat above median in
+three of them. Either the board is pricing a large national crop the panel cannot
+see at field scale, or the belt is stronger than the price implies. Both readings
+are testable next season.
 
-Finally, both panels say the 2025 reprieve is weather, not a stronger crop. The
-aggregate index at 31–32 says the belt is fine; the map says where it is not, and
-a normal-to-dry 2026 would put both panels back near their 2023–24 levels.
+Finally, the 2025 reprieve is weather, not a stronger crop. Weather stress fell
+by a third from 2024 in both panels while the canopy legs barely moved. A
+normal-to-dry 2026 would put both panels back near their 2023–24 levels, and the
+soybean canopy leg is already the weaker of the two.
 
 ### Caveats
 
-- The two panels are independent draws, not paired fields. In this build the corn
-  panel also reused the soybean panel's county frame (no NASS county key), so
-  corn fields sit in soybean-weighted counties. Cross-crop state differences mix
-  crop and field placement.
+- The two panels are independent draws, not paired fields. Each district is
+  represented by its highest-acreage county for that crop, and corn and soybeans
+  do not share those counties, so cross-crop state differences mix crop and field
+  placement.
 - The crop-health leg of the risk index is scored inside each crop-year cohort,
   so index levels are comparable in construction across crops but are not a yield
   contest between them.
-- NDVI is scene-sampled and cloud-masked; the 2021 level (0.69 soybean, 0.71
+- NDVI is scene-sampled and cloud-masked; the 2021 level (0.70 soybean, 0.72
   corn) is most likely a scene-sampling artifact, so the canopy leg is ranked
   within season and the year-to-year step should not be read as a trend.
 - Five seasons and ten crop-seasons is a directional sample, not a statistical
@@ -311,8 +320,10 @@ a normal-to-dry 2026 would put both panels back near their 2023–24 levels.
   stress ranking, not a production forecast.
 - Terrain is not ingested, so the soil score excludes slope and erosion.
 - Futures are continuous front-month closes; roll gaps are not back-adjusted.
-- The 200 fields are seeded stratified samples of CSB fields labelled soybean
-  and corn, not random samples of all Midwest cropland.
+- The 360 fields are seeded district-stratified samples of CSB fields labelled
+  soybean and corn, not random samples of all Midwest cropland. The one-field
+  floor guarantees district coverage but over-weights the smallest districts
+  relative to pure production weighting.
 
 ## 5. AI usage documentation
 
@@ -331,7 +342,9 @@ verified every number against the underlying tables.
   every chart, map, and table.
 - Generalising the soybean-only sampler into a crop-agnostic
   `bootstrap_us_crop_panel.py` so the corn panel is built by the same code path,
-  including crop-specific cache keys and a cached-NASS state allocation path.
+  including crop-specific cache keys, and rewriting its allocation around the
+  NASS agricultural-district frame (one-field floor plus production weights) so
+  every district is represented.
 - Scaffolding the ingest scripts for futures and NASS, including the retry and
   rate-limit handling (the short `Mozilla/5.0` User-Agent and the `query1` /
   `query2` fallback for Yahoo).

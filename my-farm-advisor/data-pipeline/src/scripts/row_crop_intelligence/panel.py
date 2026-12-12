@@ -3,7 +3,7 @@
 
 One row per field-year with crop, acreage, NDVI shape metrics, weather metrics,
 and each field's own five-year normal so anomalies are comparable across a
-100-field panel. NDVI comes from the same cloud-screened Sentinel-2 scene reader
+district-stratified panel. NDVI comes from the same cloud-screened Sentinel-2 scene reader
 Assignment 3 uses, so the two products cannot drift apart.
 
 Every field-year is cached as JSON (metrics + scene series + daily weather), so

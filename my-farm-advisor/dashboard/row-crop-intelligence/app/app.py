@@ -733,9 +733,9 @@ def crop_health(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int)
 
     left, right = st.columns(2)
     with left:
-        # Min-to-max spans nearly the whole NDVI range once 100 fields are in the
-        # panel, which greys out the plot; the 10th-90th percentile band shows the
-        # spread of a typical field instead.
+        # Min-to-max spans nearly the whole NDVI range once a full panel is in
+        # the panel, which greys out the plot; the 10th-90th percentile band shows
+        # the spread of a typical field instead.
         grouped = subset.groupby("doy")["ndvi"]
         curve = grouped.mean().rename("mean").to_frame()
         curve["p10"] = grouped.quantile(0.10)
@@ -1394,10 +1394,12 @@ into a single score.
 ### Two panels, one method
 
 The selector switches between two national panels built by the same sampler
-(`scripts/ingest/bootstrap_us_crop_panel.py`): a soybean panel and a corn panel. Both draw 100 real
-USDA Crop Sequence Boundaries fields of 40–1,000 acres across the same nine Midwest states, allocate
-fields by NASS planted acres, and reuse the same five seasons, risk formula, and soil scoring. That
-makes the panel comparison a like-for-like read rather than two differently built samples.
+(`scripts/ingest/bootstrap_us_crop_panel.py`): a soybean panel and a corn panel. Both draw 180 real
+USDA Crop Sequence Boundaries fields of 40–1,000 acres across the same nine Midwest states. The
+frame is the NASS agricultural-district geography: every district is guaranteed at least one field,
+and the remaining fields are allocated by district production. Both panels reuse the same five
+seasons, risk formula, and soil scoring, which makes the panel comparison a like-for-like read
+rather than two differently built samples.
 
 ### Supply Risk Index
 
@@ -1441,11 +1443,9 @@ acreage-weighted.
     design = load_panel_design(grower).get("design", {})
     if design:
         st.subheader("Panel design")
-        counties_rule = (
-            "top NASS counties by area planted"
-            if design.get("county_source") == "nass"
-            else "counties reused from "
-            + str(design.get("county_reference_grower") or "a reference panel")
+        state_design = load_panel_design(grower).get("state_design", {}) or {}
+        district_count = sum(
+            len(payload.get("districts", [])) for payload in state_design.values()
         )
         st.markdown(
             "\n".join(
@@ -1454,12 +1454,17 @@ acreage-weighted.
                     f"- **States** — {', '.join(design.get('states', []))}",
                     f"- **Fields written** — {design.get('field_count_written', 'n/a')} "
                     f"of {design.get('field_count_requested', 'n/a')} requested",
-                    f"- **State allocation** — {design.get('allocation_rule', 'n/a')}",
-                    f"- **County rule** — {counties_rule}",
+                    f"- **Ag districts** — {district_count} in the frame"
+                    if district_count
+                    else "- **Ag districts** — n/a",
+                    f"- **District allocation** — {design.get('allocation_rule', 'n/a')}",
+                    f"- **County rule** — {design.get('county_rule', 'n/a')}",
                     f"- **Field size band** — {design.get('min_acres', 'n/a')}–"
                     f"{design.get('max_acres', 'n/a')} acres",
-                    f"- **Seed / NASS year** — {design.get('seed', 'n/a')} / "
-                    f"{design.get('nass_year', 'n/a')}",
+                    f"- **Seed** — {design.get('seed', 'n/a')}",
+                    f"- **NASS vintages** — district production "
+                    f"{design.get('district_year', design.get('nass_year', 'n/a'))}, "
+                    f"county map {design.get('county_year', 'n/a')}",
                     f"- **Crop filter** — {design.get('crop_filter', 'n/a')}",
                 ]
             )

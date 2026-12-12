@@ -8,7 +8,8 @@ audit trail for every number the app shows.
 | Layer | Source | Access | Vintage / window | Notes |
 |---|---|---|---|---|
 | Field boundaries | USDA NASS Crop Sequence Boundaries (CSB), hosted as FIBOA GeoParquet | Keyless remote parquet, row-group pruned | CSB release read 2026-12 | 16.19M field polygons; 40–1,000 acre soybean- and corn-labelled fields sampled |
-| County frame | Census TIGER/Line counties via shared geoadmin | Runtime shared layer | 2025 | Used to resolve NASS county names to geometry |
+| County frame | Census TIGER/Line counties via shared geoadmin | Runtime shared layer | 2025 | Resolves NASS county names to geometry |
+| Ag districts | USDA NASS Quick Stats `AGRICULTURAL DISTRICT` rows | `NASS_API_KEY`, cached to `shared/nass/` | Production 2019 (census vintage); county membership 2025 | One-field floor and production weights for the panel design |
 | Field NDVI | Sentinel-2 L2A scenes, cloud-masked with the scene classification layer | Existing farm pipeline | 2021–2025 seasons | 21-day gap rule; polygon-buffered clip |
 | Field weather | NASA POWER daily data | Existing farm pipeline (zarr store) | 2021–2025, 1 Apr–31 Oct | GDD base 10 °C cap 30 °C |
 | Soil | USDA SSURGO via the farm pipeline | Existing runtime tables | current survey | Topsoil 0–30 cm, component-weighted |
@@ -22,24 +23,30 @@ Both panels are stratified random samples, not convenience samples, built by
 `scripts/ingest/bootstrap_us_crop_panel.py`:
 
 1. Nine states: IA, IL, IN, MN, MO, NE, OH, SD, WI.
-2. State allocation is proportional to NASS 2025 area planted for the crop
-   (soybeans for `us-soy-panel`, corn for `us-corn-panel`), using
-   largest-remainder rounding to reach exactly 100 fields. State acres come from
-   the cached `shared/nass/nass_state_annual.csv`, filtered to `unit == ACRES`
-   and `reference_period == YEAR` so forecast vintages and size-group rows do
-   not leak in.
-3. Within a state, the five counties with the most NASS county area planted for
-   the crop form the frame; fields are allocated across them proportionally.
-   County allocation needs `NASS_API_KEY`; a keyless rebuild reuses the soybean
-   panel's county frame instead and records `county_source: panel` in the
-   manifest.
-4. Candidate fields are CSB polygons of 40–1,000 acres. Soybeans matches a
+2. The frame is the **NASS agricultural-district geography**: 79 corn districts
+   and 76 soybean districts across the nine states (the current county map's
+   district set, derived from the 2025 county rows that carry `asd_code`).
+3. Allocation: one field minimum per district, then the remaining fields split
+   across districts proportional to NASS district production (bushels,
+   largest-remainder rounding) to reach exactly 180 fields. District production
+   is the 2019 Census-of-Agriculture vintage because Quick Stats does not
+   publish the district geography for non-census years; corn silage rows (TONS)
+   are dropped so only grain bushels count.
+4. Within a district, the county with the most planted acres of the crop is the
+   candidate source (falling back down the district's county list when a county
+   is short). Districts that exist today but not in the 2019 table receive a
+   share of NASS's "other districts, all counties" residual, or area × the
+   state's census yield if there is no residual; the basis is recorded per
+   district in the manifest.
+5. Candidate fields are CSB polygons of 40–1,000 acres. Soybeans matches a
    label containing "soybean" (double-cropped ground counts); corn requires the
    exact label `Corn`, so popcorn and sweet corn are excluded.
-5. Fields are drawn with `numpy` seeded RNG (seed 42), so each panel reproduces.
+6. Fields are drawn with `numpy` seeded RNG (seed 42), so each panel reproduces.
 
-The full draw — allocation, counties, field ids, CSB ids, acreage — is written
-to `growers/<grower>/manifests/panel_sample.json` in the runtime.
+The full draw — district allocation, weights, basis, county source, field ids,
+CSB ids, acreage — is written to `growers/<grower>/manifests/panel_sample.json`
+in the runtime. The NASS inputs are cached in `shared/nass/` by
+`download_nass_district_stats.py`.
 
 The two panels share the nine states, the seasons, the seed, and the size band,
 and the risk and soil formulas are identical. Switching panels in the app is
