@@ -1,0 +1,28 @@
+# Row Crop Intelligence theme.
+#
+# Locked light appearance: the dashboard is read as a printed report, and every
+# committed gallery figure is rendered against this surface. Keep colours in
+# sync with app.py's CROP_COLORS / STATE_COLORS so native widgets and Plotly
+# charts cannot drift apart.
+
+[theme]
+base = "light"
+primaryColor = "#3F7D3F"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F4F6F4"
+textColor = "#1F2933"
+linkColor = "#2F6B33"
+borderColor = "#D8DED8"
+baseRadius = "6px"
+buttonRadius = "6px"
+showWidgetBorder = true
+showSidebarBorder = false
+paddingTop = "2rem"
+paddingBottom = "3rem"
+headingFontSizes = ["30px", "22px", "18px", "16px", "14px", "12px"]
+headingFontWeights = [700, 600, 600, 600, 500, 500]
+
+[theme.sidebar]
+backgroundColor = "#F4F6F4"
+secondaryBackgroundColor = "#FFFFFF"
+borderColor = "#D8DED8"

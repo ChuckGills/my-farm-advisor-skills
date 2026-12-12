@@ -44,6 +44,17 @@ def load_table(name: str, mtime: float | None = None) -> pd.DataFrame:
     return pd.read_csv(path)
 
 
+def load_current_table(name: str) -> pd.DataFrame:
+    """Cached read keyed on the table's mtime, so a rebuild shows up on rerun.
+
+    ``load_table`` includes ``mtime`` in its cache key; callers that omit it keep
+    serving the first read for the life of the server. The dashboards rebuild
+    tables underneath a running app, so this wrapper is the default entry point.
+    """
+    path = table_path(name)
+    return load_table(name, mtime=path.stat().st_mtime if path.exists() else None)
+
+
 def load_optional(name: str) -> pd.DataFrame:
     try:
         return load_table(name, mtime=table_path(name).stat().st_mtime)
@@ -99,6 +110,22 @@ def load_states() -> gpd.GeoDataFrame:
 @st.cache_data(show_spinner=False)
 def load_manifest() -> dict:
     path = dashboard_dir() / "logs" / "build_manifest.json"
+    if not path.exists():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@st.cache_data(show_spinner=False)
+def load_panel_design(grower: str) -> dict:
+    """The sampler's design record for one panel, written at sample time."""
+    path = (
+        runtime_root()
+        / "data-pipeline"
+        / "growers"
+        / grower
+        / "manifests"
+        / "panel_sample.json"
+    )
     if not path.exists():
         return {}
     return json.loads(path.read_text(encoding="utf-8"))

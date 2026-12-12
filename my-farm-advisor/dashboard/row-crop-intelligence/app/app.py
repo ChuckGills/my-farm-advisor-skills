@@ -26,10 +26,11 @@ from shapely.geometry import mapping
 from data import (
     available_years,
     load_boundaries,
+    load_current_table,
     load_manifest,
     load_optional,
+    load_panel_design,
     load_states,
-    load_table,
 )
 
 st.set_page_config(
@@ -70,6 +71,9 @@ CROP_COLORS = {
 }
 RISK_COLORS = {"Low": "#2E7D32", "Moderate": "#C9A227", "Elevated": "#E07B39", "High": "#C0392B"}
 RISK_STOPS = [(46.0, "#2E7D32"), (106.0, "#C9A227"), (150.0, "#E07B39"), (190.0, "#C0392B")]
+# Only the two national panels are user-facing. Demo growers stay in the runtime
+# tables for regression checks but never appear in the selector.
+PANEL_GROWERS = {"Soybeans": "us-soy-panel", "Corn": "us-corn-panel"}
 # Drainage is an ordinal property, so it gets one ordered blue ramp rather than
 # five unrelated hues: pale = freely draining, dark = waterlogged.
 DRAINAGE_ORDER = [
@@ -145,6 +149,11 @@ def rain_rgb(value: float) -> list[int]:
     return _ramp(value, 0.0, 30.0, "#F2F2EE", "#01665E")
 
 
+def panel_color(grower: str) -> str:
+    """Accent for the selected panel, so soy charts are green and corn charts amber."""
+    return CORN if grower == "us-corn-panel" else SOY
+
+
 def risk_hex(value: float) -> str:
     """Plotly marker colour for a 0-100 risk value (plotly needs CSS strings)."""
     return "#%02X%02X%02X" % tuple(risk_rgb(value)[:3])
@@ -164,23 +173,43 @@ def style(fig: go.Figure, *, height: int = 380) -> go.Figure:
     return fig
 
 
-@st.cache_data(show_spinner=False)
+def chart(fig: go.Figure, *, alt: str, height: int = 380) -> None:
+    """Every chart carries a decoder-friendly takeaway, not a chart-type label."""
+    st.plotly_chart(style(fig, height=height), alt=alt)
+
+
 def panel_data() -> pd.DataFrame:
-    return load_table("field_season_metrics.csv")
+    # load_current_table caches on the file mtime; wrapping it in a zero-argument
+    # cache here would pin the first read for the life of the server.
+    return load_current_table("field_season_metrics.csv")
 
 
-@st.cache_data(show_spinner=False)
 def risk_data() -> pd.DataFrame:
-    return load_table("field_risk.csv")
+    # load_current_table caches on the file mtime; wrapping it in a zero-argument
+    # cache here would pin the first read for the life of the server.
+    return load_current_table("field_risk.csv")
 
 
-@st.cache_data(show_spinner=False)
 def soil_data() -> pd.DataFrame:
-    return load_table("soil_scores.csv")
+    # load_current_table caches on the file mtime; wrapping it in a zero-argument
+    # cache here would pin the first read for the life of the server.
+    return load_current_table("soil_scores.csv")
 
 
-def kpi(label: str, value: str, help_text: str | None = None) -> None:
-    st.metric(label, value, help=help_text)
+def kpi(
+    label: str,
+    value: str,
+    help_text: str | None = None,
+    delta: str | None = None,
+) -> None:
+    st.metric(
+        label,
+        value,
+        delta=delta,
+        help=help_text,
+        border=True,
+        height="stretch",
+    )
 
 
 def fmt_int(value: float) -> str:
@@ -213,46 +242,66 @@ def overview(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int) ->
     soy = market[market["symbol"] == "ZS=F"] if not market.empty else pd.DataFrame()
     wheat = market[market["symbol"] == "ZW=F"] if not market.empty else pd.DataFrame()
     ratio_now = np.nan
-    crush_now = np.nan
     if not ratios.empty:
         ratio_now = float(ratios["soy_corn_ratio"].dropna().iloc[-1])
-        crush_now = float(ratios["crush_margin_usd_bu"].dropna().iloc[-1])
 
-    cols = st.columns(6)
-    with cols[0]:
-        kpi("Fields", fmt_int(subset["field_id"].nunique()), "Panel fields in this grower")
-    with cols[1]:
-        kpi("Acres", fmt_int(subset["acres"].sum()), "Sum of field acres")
-    with cols[2]:
-        weight = subset["acres"].fillna(0.0)
-        risk_now = (
-            float(np.average(subset["risk_score"], weights=weight))
-            if weight.sum() > 0
-            else float(subset["risk_score"].mean())
+    weight = subset["acres"].fillna(0.0)
+    risk_now = (
+        float(np.average(subset["risk_score"], weights=weight))
+        if weight.sum() > 0
+        else float(subset["risk_score"].mean())
+    )
+    high = int(subset["risk_band"].isin(["Elevated", "High"]).sum())
+
+    # Fixed three-up grids keep equal card widths; a horizontal container sizes
+    # each card to its content and the row reads ragged at dashboard width.
+    for col, (label, value, help_text) in zip(
+        st.columns(3),
+        [
+            ("Fields", fmt_int(subset["field_id"].nunique()), "Panel fields in this panel"),
+            ("Acres", fmt_int(subset["acres"].sum()), "Sum of field acres"),
+            ("Supply risk", f"{risk_now:.0f}", "Acreage-weighted 0-100 index"),
+        ],
+    ):
+        with col:
+            kpi(label, value, help_text)
+
+    for col, (label, value, help_text) in zip(
+        st.columns(3),
+        [
+            ("Elevated + high", f"{high}", "Fields at elevated or high risk"),
+            (
+                "Corn G/E",
+                f"{corn_ge:.0f}%" if corn_ge == corn_ge else "n/a",
+                "USDA good+excellent, latest week",
+            ),
+            (
+                "Soy/corn",
+                f"{ratio_now:.2f}" if ratio_now == ratio_now else "n/a",
+                "Front-month price ratio",
+            ),
+        ],
+    ):
+        with col:
+            kpi(label, value, help_text)
+
+    price_cards = []
+    if not corn.empty:
+        price_cards.append(
+            ("Corn", f"{corn['last_close'].iloc[0]:.0f} ¢", f"{corn['change_30d_pct'].iloc[0]:+.1f}%")
         )
-        kpi("Supply risk", f"{risk_now:.0f}", "Acreage-weighted 0-100 index")
-    with cols[3]:
-        high = int(subset["risk_band"].isin(["Elevated", "High"]).sum())
-        kpi("Elevated + high", f"{high}", "Fields at elevated or high risk")
-    with cols[4]:
-        kpi("Corn G/E", f"{corn_ge:.0f}%" if corn_ge == corn_ge else "n/a", "USDA good+excellent, latest week")
-    with cols[5]:
-        kpi("Soy/corn", f"{ratio_now:.2f}" if ratio_now == ratio_now else "n/a", "Front-month price ratio")
+    if not soy.empty:
+        price_cards.append(
+            ("Soybeans", f"{soy['last_close'].iloc[0]:.0f} ¢", f"{soy['change_30d_pct'].iloc[0]:+.1f}%")
+        )
+    if not wheat.empty:
+        price_cards.append(
+            ("Wheat", f"{wheat['last_close'].iloc[0]:.0f} ¢", f"{wheat['change_30d_pct'].iloc[0]:+.1f}%")
+        )
+    for col, (label, value, delta) in zip(st.columns(max(len(price_cards), 1)), price_cards):
+        with col:
+            kpi(label, value, "Continuous front-month close", delta)
 
-    cols2 = st.columns(4)
-    with cols2[0]:
-        if not corn.empty:
-            kpi("Corn", f"{corn['last_close'].iloc[0]:.0f} ¢", f"{corn['change_30d_pct'].iloc[0]:+.1f}% 30d")
-    with cols2[1]:
-        if not soy.empty:
-            kpi("Soybeans", f"{soy['last_close'].iloc[0]:.0f} ¢", f"{soy['change_30d_pct'].iloc[0]:+.1f}% 30d")
-    with cols2[2]:
-        if not wheat.empty:
-            kpi("Wheat", f"{wheat['last_close'].iloc[0]:.0f} ¢", f"{wheat['change_30d_pct'].iloc[0]:+.1f}% 30d")
-    with cols2[3]:
-        kpi("Board crush", f"${crush_now:.2f}/bu" if crush_now == crush_now else "n/a", "Meal + oil minus beans")
-
-    st.divider()
     left, right = st.columns([1.15, 1])
 
     with left:
@@ -303,7 +352,7 @@ def overview(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int) ->
             y=yearly["ndvi"],
             mode="lines+markers",
             name="Peak-window NDVI",
-            line=dict(color=SOY, width=2),
+            line=dict(color=panel_color(grower), width=2),
             marker=dict(size=7),
             hovertemplate="%{x}: %{y:.2f}<extra></extra>",
             row=2,
@@ -323,7 +372,7 @@ def overview(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int) ->
             title_text="Peak NDVI", range=[0.2, 0.8], dtick=0.1, row=2, col=1
         )
         fig.update_layout(title="Supply risk and crop vigor by season")
-        st.plotly_chart(style(fig, height=430))
+        chart(fig, alt="Supply risk index and peak-window NDVI by season, one panel per metric", height=430)
         st.caption(
             "Dotted lines: 35 and 55, the moderate and elevated risk thresholds."
         )
@@ -358,7 +407,7 @@ def overview(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int) ->
             showlegend=False,
             yaxis_range=[0, float(bands["acres"].max()) * 1.18],
         )
-        st.plotly_chart(style(fig))
+        chart(fig, alt="Acres by supply risk band for the selected season")
         st.caption("Bar height is acres; hover shows the field count behind it.")
 
     st.subheader("Read of the season")
@@ -507,14 +556,14 @@ def panel_map(risk: pd.DataFrame, soil: pd.DataFrame, grower: str, year: int) ->
 
     # Fit the field extent in the deck viewport. deck.gl tiles are 512 px, so the
     # Mercator world is 512 * 2**zoom px wide; latitude is stretched by 1/cos(lat).
-    # Size the canvas to the data first, otherwise a tall panel sits in a wide
-    # frame with dead space on both sides.
+    # The canvas fills the Streamlit container, so size the zoom for a typical
+    # dashboard width rather than shrinking the canvas to the data and leaving a
+    # dead strip beside it.
     center_lat = float((bounds[1] + bounds[3]) / 2)
     span_lon = max(bounds[2] - bounds[0], 1e-3) * 1.35
     span_lat = max(bounds[3] - bounds[1], 1e-3) * 1.35
-    stretch = 1.0 / np.cos(np.radians(center_lat))
     map_height = 720.0
-    map_width = float(np.clip(map_height * span_lon / (span_lat * stretch), 420.0, 1140.0))
+    map_width = 1150.0
     z_lon = np.log2(map_width * 360.0 / (512.0 * span_lon))
     z_lat = np.log2(
         map_height * 360.0 * np.cos(np.radians(center_lat)) / (512.0 * span_lat)
@@ -610,10 +659,12 @@ def panel_map(risk: pd.DataFrame, soil: pd.DataFrame, grower: str, year: int) ->
             initial_view_state=view,
             map_style="https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
             tooltip=tooltip,
+            # pydeck defaults Deck width to 500 px regardless of the Streamlit
+            # width token, so pin it to the dashboard width in the canvas itself.
             width=int(map_width),
-            height=int(map_height),
         ),
         height=int(map_height),
+        alt=f"Panel field footprints coloured by {metric}",
     )
 
     st.caption(
@@ -628,9 +679,8 @@ def panel_map(risk: pd.DataFrame, soil: pd.DataFrame, grower: str, year: int) ->
         f"<span style='margin-right:16px;vertical-align:middle'>{label}</span>"
         for colour, label in key
     )
-    st.markdown(
-        f"<div style='font-size:0.85rem;color:{MUTED};margin-top:-0.4rem'>{swatches}</div>",
-        unsafe_allow_html=True,
+    st.html(
+        f"<div style='font-size:0.85rem;color:{MUTED};margin-top:-0.4rem'>{swatches}</div>"
     )
 
     st.subheader("Highest-risk fields")
@@ -652,6 +702,7 @@ def panel_map(risk: pd.DataFrame, soil: pd.DataFrame, grower: str, year: int) ->
             ]
         ].round(2),
         hide_index=True,
+        alt=f"Highest-risk fields in {year}, ranked by supply risk index",
     )
 
 
@@ -706,14 +757,14 @@ def crop_health(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int)
             y=curve["mean"],
             mode="lines+markers",
             name=f"{year} mean",
-            line=dict(color=SOY, width=2.5),
+            line=dict(color=panel_color(grower), width=2.5),
         )
         fig.update_layout(
             title=f"Season NDVI curve, {year}" + (f" · {state}" if state != "All states" else ""),
             xaxis_title="Day of year",
             yaxis_title="NDVI",
         )
-        st.plotly_chart(style(fig))
+        chart(fig, alt="Season NDVI curve for the selected state, with the panel mean highlighted")
 
     with right:
         yearly = panel[(panel["grower"] == grower)]
@@ -734,12 +785,12 @@ def crop_health(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int)
             labels={"year": "", "ndvi_peak_window": "Peak-window NDVI", "crop": ""},
         )
         fig.update_layout(title="Peak-window NDVI by season")
-        st.plotly_chart(style(fig))
+        chart(fig, alt="Peak-window NDVI for each field, grouped by crop and season")
 
     left, right = st.columns(2)
     with left:
         scatter = panel[(panel["grower"] == grower)].copy()
-        # The sampled fields are soybean-belt cropland, but a given season's CDL
+        # The sampled fields are crop-belt cropland, but a given season's CDL
         # class can be hay, pasture, or fallow. Keep the real label in the tooltip
         # and collapse the tail into "Other" so the legend stays readable.
         major = {"Corn", "Soybeans", "Wheat"}
@@ -762,7 +813,7 @@ def crop_health(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int)
         )
         fig.add_vline(x=100, line_dash="dot", line_color=MUTED)
         fig.update_layout(title="Crop vigor against rainfall anomaly")
-        st.plotly_chart(style(fig))
+        chart(fig, alt="Peak-window NDVI against season rainfall as a percentage of each field's normal")
 
     with right:
         heat = (
@@ -774,9 +825,9 @@ def crop_health(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int)
         pivot = heat.pivot(index="state", columns="year", values="ndvi_peak_window")
         fig = px.imshow(
             pivot,
-            color_continuous_scale="YlGn",
-            # A 0.2-0.85 window keeps the cells light enough for the printed
-            # values to stay black-on-green legible.
+            # A pale-to-mid green ramp: the stock YlGn scale turns the 2021
+            # column near-black and the printed values stop being legible.
+            color_continuous_scale=[[0.0, "#F4F9F0"], [1.0, "#5C9E5C"]],
             zmin=0.2,
             zmax=0.85,
             aspect="auto",
@@ -785,9 +836,9 @@ def crop_health(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int)
         )
         fig.update_traces(textfont=dict(size=10, color="#1F2933"))
         fig.update_layout(title="Mean peak-window NDVI by state and season")
-        st.plotly_chart(style(fig))
+        chart(fig, alt="Mean peak-window NDVI by state and season")
 
-    st.info(
+    st.caption(
         "NDVI is a canopy-greenness index, not a yield forecast. Use it to rank fields and "
         "spot stress windows; confirm with weather and soil before acting."
     )
@@ -821,7 +872,7 @@ def weather_view(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int
                 showlegend=selected,
                 line=dict(
                     width=3.0 if selected else 1.3,
-                    color=SOY if selected else "#C3CCD3",
+                    color=panel_color(grower) if selected else "#C3CCD3",
                 ),
             )
         fig.update_layout(
@@ -829,7 +880,7 @@ def weather_view(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int
             xaxis_title="Day of year",
             yaxis_title="Cumulative GDD",
         )
-        st.plotly_chart(style(fig))
+        chart(fig, alt="Cumulative growing degree days for the selected state, current season highlighted")
 
     with right:
         heat = (
@@ -849,7 +900,7 @@ def weather_view(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int
             labels=dict(x="", y="", color="% of normal"),
         )
         fig.update_layout(title="Season rainfall as % of each field's 5-year normal")
-        st.plotly_chart(style(fig))
+        chart(fig, alt="Season rainfall as a percentage of each field's five-year normal, by state and season")
 
     latest = panel[(panel["grower"] == grower) & (panel["year"] == year)].merge(
         risk[["field_id", "year", "risk_score"]], on=["field_id", "year"], how="left"
@@ -881,7 +932,7 @@ def weather_view(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int
             xaxis_title="Season",
             yaxis_title="Days",
         )
-        st.plotly_chart(style(fig))
+        chart(fig, alt="Heat days and longest dry spell by season for the selected state")
 
     with right:
         stress = latest.copy()
@@ -905,7 +956,7 @@ def weather_view(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int
         )
         fig.add_vline(x=100, line_dash="dot", line_color=MUTED)
         fig.update_layout(title=f"Water stress by field, {year}")
-        st.plotly_chart(style(fig))
+        chart(fig, alt="Field-level water stress: rainfall anomaly against dry-spell length")
 
 
 def soil_view(soil: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int) -> None:
@@ -929,7 +980,7 @@ def soil_view(soil: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int) ->
             labels={"soil_score": "Soil resilience score", "count": "Fields"},
         )
         fig.update_layout(title="Soil resilience distribution", yaxis_title="Fields", bargap=0.08)
-        st.plotly_chart(style(fig))
+        chart(fig, alt="Distribution of soil resilience scores by state")
 
     with right:
         # Long drainage names wrap into a scrambled two-row legend in a
@@ -957,7 +1008,7 @@ def soil_view(soil: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int) ->
             },
         )
         fig.update_layout(title="Topsoil organic matter vs water capacity")
-        st.plotly_chart(style(fig))
+        chart(fig, alt="Topsoil organic matter against available water capacity, coloured by drainage class")
         st.caption("Drainage class: pale = freely draining, dark = waterlogged.")
 
     # A 25-row heatmap of field ids is unreadable at any screen size; the panel
@@ -1010,7 +1061,7 @@ def soil_view(soil: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int) ->
         xaxis_range=[0, 118],
     )
     fig.update_yaxes(showgrid=False)
-    st.plotly_chart(style(fig, height=380))
+    chart(fig, alt="Panel-mean soil component scores with 10th-to-90th percentile whiskers")
     st.caption("Bar colour: green ≥ 70, amber 50–70, red < 50. Weights sum to 100%.")
 
     with st.expander("How the Soil Resilience Score is built"):
@@ -1061,22 +1112,28 @@ def market_view(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int)
         "ZL=F": "Soybean oil",
     }
     summary["name"] = summary["symbol"].map(label_map).fillna(summary["symbol"])
-    # Corn and soybeans first, then the wheats, then the products: the order a
-    # desk reads the board in.
+    # Lead with the panel's own crop, then the rest of the board in desk order.
     board_order = ["ZC=F", "ZS=F", "ZW=F", "KE=F", "ZM=F", "ZL=F"]
+    if grower == "us-soy-panel":
+        board_order = ["ZS=F", "ZM=F", "ZL=F", "ZC=F", "ZW=F", "KE=F"]
     summary = summary.assign(
         _order=summary["symbol"].map({s: i for i, s in enumerate(board_order)})
     ).sort_values("_order", na_position="last")
 
     st.subheader("Board snapshot")
-    cols = st.columns(len(summary))
-    for col, row in zip(cols, summary.itertuples()):
-        with col:
+    with st.container(horizontal=True):
+        for row in summary.itertuples():
             st.metric(
                 row.name,
                 f"{row.last_close:,.1f}",
-                f"{row.change_30d_pct:+.1f}% 30d",
-                help=f"20d vol {row.vol_20d_annualised_pct:.0f}% (5y pct {row.vol_20d_percentile_5y:.0f})",
+                f"{row.change_30d_pct:+.1f}%",
+                delta_description="30d",
+                help=(
+                    f"20d vol {row.vol_20d_annualised_pct:.0f}% "
+                    f"(5y pct {row.vol_20d_percentile_5y:.0f})"
+                ),
+                border=True,
+                height="stretch",
             )
 
     left, right = st.columns([1.2, 1])
@@ -1105,7 +1162,7 @@ def market_view(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int)
             },
         )
         fig.update_layout(title="Five years of continuous front-month closes (¢/bu)")
-        st.plotly_chart(style(fig))
+        chart(fig, alt="Five years of front-month closing prices for corn, wheat, and soybeans")
 
     with right:
         if not seasonality.empty:
@@ -1137,7 +1194,7 @@ def market_view(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int)
                 ticktext=months,
             )
             fig.update_layout(title="Month-of-year average return (%)")
-            st.plotly_chart(style(fig))
+            chart(fig, alt="Average month-of-year futures return by contract")
 
     if not ratios.empty:
         left, right = st.columns(2)
@@ -1151,7 +1208,7 @@ def market_view(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int)
             )
             fig.add_hline(y=2.4, line_dash="dot", line_color=MUTED)
             fig.update_layout(title="Soybean/corn price ratio", yaxis_title="Ratio")
-            st.plotly_chart(style(fig))
+            chart(fig, alt="Soybean-to-corn price ratio over five years against the 2.4 acreage pivot")
             st.caption("Dotted line: 2.4, the rough soybean/corn acreage pivot.")
 
         with right:
@@ -1165,7 +1222,7 @@ def market_view(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int)
                 fillcolor="rgba(201,134,43,0.12)",
             )
             fig.update_layout(title="Soybean board crush margin", yaxis_title="$ per bushel")
-            st.plotly_chart(style(fig))
+            chart(fig, alt="Board crush margin in dollars per bushel")
 
     st.subheader("Field signal versus the board")
     if not field_board.empty:
@@ -1186,7 +1243,12 @@ def market_view(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int)
                 mode="markers+text",
                 name=crop,
                 text=group["year"],
-                textposition="top center",
+                # Alternate above/below: in 2024-25 the corn panel's five points
+                # sit within a point of each other and the labels collided.
+                textposition=[
+                    "top center" if int(year) % 2 == 0 else "bottom center"
+                    for year in group["year"]
+                ],
                 textfont=dict(size=10, color=INK),
                 marker=dict(
                     color=CROP_COLORS.get(crop, "#8C8C8C"),
@@ -1223,7 +1285,7 @@ def market_view(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int)
             xaxis_title="Acreage-weighted field vigor percentile",
             yaxis_title="May–Oct board change (%)",
         )
-        st.plotly_chart(style(fig))
+        chart(fig, alt="Field vigor percentile against May-to-October board change, by crop-season")
         st.caption(
             "A ring means the field signal and the board pointed opposite ways that "
             "season. Five seasons per crop: read direction, not significance."
@@ -1243,6 +1305,7 @@ def market_view(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int)
                 ]
             ].round(1),
             hide_index=True,
+            alt="Field signal against the marketing window, one row per crop-season",
         )
         st.caption(
             "Five seasons per crop: read this as direction, not statistical evidence. "
@@ -1264,7 +1327,7 @@ def market_view(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int)
                 color_discrete_map={"corn": CORN, "soybeans": SOY, "wheat": WHEAT},
             )
             fig.update_layout(title="Acreage-weighted national crop condition")
-            st.plotly_chart(style(fig))
+            chart(fig, alt="National good-plus-excellent crop condition through the season")
         with right:
             latest_week = in_season.sort_values("week_ending").groupby("commodity").tail(1)
             latest_week = latest_week.assign(
@@ -1282,7 +1345,7 @@ def market_view(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int)
                 labels={"commodity": "", "ge_pct_weighted": "% good + excellent"},
             )
             fig.update_layout(title="Latest reported condition", showlegend=False)
-            st.plotly_chart(style(fig))
+            chart(fig, alt="Latest national good-plus-excellent condition by commodity")
 
     states = load_optional("nass_state_latest.csv")
     if not states.empty:
@@ -1310,6 +1373,7 @@ def market_view(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int)
                 ]
             ].round(1),
             hide_index=True,
+            alt="Planted, harvested, yield, and production by commodity and panel state",
         )
 
 
@@ -1324,6 +1388,14 @@ A supply-side read on a corn / soybean / wheat book. The physical layer is a str
 panel of real field boundaries with Sentinel-2 NDVI and NASA POWER weather. The market layer is
 CBOT futures plus USDA NASS condition and production. The two are shown side by side, never blended
 into a single score.
+
+### Two panels, one method
+
+The selector switches between two national panels built by the same sampler
+(`scripts/ingest/bootstrap_us_crop_panel.py`): a soybean panel and a corn panel. Both draw 100 real
+USDA Crop Sequence Boundaries fields of 40–1,000 acres across the same nine Midwest states, allocate
+fields by NASS planted acres, and reuse the same five seasons, risk formula, and soil scoring. That
+makes the panel comparison a like-for-like read rather than two differently built samples.
 
 ### Supply Risk Index
 
@@ -1350,15 +1422,46 @@ acreage-weighted.
 - Pasture and other non-crop fields stay in the panel as context but are excluded from crop cohorts.
 """
     )
-    # Scoped to the selected grower, like every other page.
+    # Scoped to the selected panel, like every other page.
     scoped = panel[panel["grower"] == grower]
-    cols = st.columns(3)
-    with cols[0]:
-        st.metric("Panel field-years", fmt_int(len(scoped)))
-    with cols[1]:
-        st.metric("Fields", fmt_int(scoped["field_id"].nunique()))
-    with cols[2]:
-        st.metric("Seasons", fmt_int(scoped["year"].nunique()))
+    for col, (label, value) in zip(
+        st.columns(4),
+        [
+            ("Panel field-years", fmt_int(len(scoped))),
+            ("Fields", fmt_int(scoped["field_id"].nunique())),
+            ("States", fmt_int(scoped["state"].nunique())),
+            ("Seasons", fmt_int(scoped["year"].nunique())),
+        ],
+    ):
+        with col:
+            kpi(label, value)
+
+    design = load_panel_design(grower).get("design", {})
+    if design:
+        st.subheader("Panel design")
+        counties_rule = (
+            "top NASS counties by area planted"
+            if design.get("county_source") == "nass"
+            else "counties reused from "
+            + str(design.get("county_reference_grower") or "a reference panel")
+        )
+        st.markdown(
+            "\n".join(
+                [
+                    f"- **Crop** — {design.get('crop', 'n/a')}",
+                    f"- **States** — {', '.join(design.get('states', []))}",
+                    f"- **Fields written** — {design.get('field_count_written', 'n/a')} "
+                    f"of {design.get('field_count_requested', 'n/a')} requested",
+                    f"- **State allocation** — {design.get('allocation_rule', 'n/a')}",
+                    f"- **County rule** — {counties_rule}",
+                    f"- **Field size band** — {design.get('min_acres', 'n/a')}–"
+                    f"{design.get('max_acres', 'n/a')} acres",
+                    f"- **Seed / NASS year** — {design.get('seed', 'n/a')} / "
+                    f"{design.get('nass_year', 'n/a')}",
+                    f"- **Crop filter** — {design.get('crop_filter', 'n/a')}",
+                ]
+            )
+        )
     if manifest:
         with st.expander("Build manifest", expanded=False):
             scalars = {
@@ -1371,7 +1474,7 @@ acreage-weighted.
                     [(str(key), str(value)) for key, value in sorted(scalars.items())],
                     columns=["Field", "Value"],
                 )
-                st.dataframe(table, hide_index=True)
+                st.dataframe(table, hide_index=True, alt="Build manifest fields and values")
             years = manifest.get("years")
             if isinstance(years, list) and years:
                 st.caption("Seasons built: " + ", ".join(str(year) for year in years))
@@ -1395,12 +1498,27 @@ def main() -> None:
 
     soil = soil_data()
     years = available_years(panel)
-    growers = sorted(panel["grower"].dropna().unique())
-    default_grower = "us-soy-panel" if "us-soy-panel" in growers else growers[0]
+    panel_growers = {
+        label: slug
+        for label, slug in PANEL_GROWERS.items()
+        if slug in set(panel["grower"].dropna().unique())
+    }
+    if not panel_growers:
+        st.error(
+            "No panel growers in the tables. Build them with "
+            "`python scripts/row_crop_intelligence/run.py --all`."
+        )
+        st.stop()
 
     with st.sidebar:
-        st.markdown("### 🌾 Row Crop Intelligence")
-        grower = st.selectbox("Grower", growers, index=growers.index(default_grower))
+        st.markdown("#### :material/agriculture: Row crop intelligence")
+        choice = st.segmented_control(
+            "Panel",
+            list(panel_growers),
+            default=next(iter(panel_growers)),
+            width="stretch",
+        )
+        grower = panel_growers[choice or next(iter(panel_growers))]
         year = st.selectbox("Season", years, index=len(years) - 1)
         page = st.radio(
             "View",
@@ -1414,10 +1532,10 @@ def main() -> None:
                 "Methods",
             ],
         )
-        st.divider()
         scoped = panel[panel["grower"] == grower]
         st.caption(
-            f"{scoped['field_id'].nunique()} fields · {scoped['year'].nunique()} seasons · "
+            f"{scoped['field_id'].nunique()} fields · {scoped['state'].nunique()} states · "
+            f"{scoped['year'].nunique()} seasons · "
             f"{scoped.drop_duplicates('field_id')['acres'].sum():,.0f} acres"
         )
 

@@ -2,11 +2,14 @@
 # ruff: noqa: E402
 """Render the committed dashboard figures.
 
-Three figures, all built from the same runtime tables the Streamlit app reads:
+Six figures, all built from the same runtime tables the Streamlit app reads:
 
-    panel_risk_map.png   100 sampled fields, coloured by the Supply Risk Index
-    season_signal.png    risk, canopy vigor, rainfall, and the board by season
-    market_board.png     front-month board, soy/corn ratio, and board crush
+    panel_risk_map.png        soybean panel, coloured by the Supply Risk Index
+    season_signal.png         soybean panel: risk, canopy, rainfall, and the board
+    market_board.png          front-month board, soy/corn ratio, and board crush
+    corn_panel_risk_map.png   corn panel, same risk map treatment
+    corn_season_signal.png    corn panel: the same four season panels
+    panel_compare.png         both panels on shared risk and NDVI axes
 
 Figures are written to ``dashboard/row-crop-intelligence/figures`` in the
 runtime. Copy the reviewed PNGs into the skill checkout explicitly; generated
@@ -91,10 +94,22 @@ def _state_layer() -> gpd.GeoDataFrame:
     return states.to_crs("EPSG:4326")
 
 
-def _panel_boundaries() -> gpd.GeoDataFrame:
+PANELS: dict[str, dict[str, str]] = {
+    "us-soy-panel": {"label": "Soybean", "prefix": "", "color": CROP_COLORS_PLOT["Soybeans"]},
+    "us-corn-panel": {"label": "Corn", "prefix": "corn_", "color": CROP_COLORS_PLOT["Corn"]},
+}
+
+
+def _panel(grower: str) -> dict[str, str]:
+    if grower not in PANELS:
+        raise SystemExit(f"unknown panel grower {grower}; expected one of {sorted(PANELS)}")
+    return PANELS[grower]
+
+
+def _panel_boundaries(grower: str = "us-soy-panel") -> gpd.GeoDataFrame:
     frames = []
     for path in sorted(
-        (DATA_ROOT / "growers").glob("us-soy-panel/farms/*/boundary/field_boundaries.geojson")
+        (DATA_ROOT / "growers").glob(f"{grower}/farms/*/boundary/field_boundaries.geojson")
     ):
         frame = gpd.read_file(path)
         if frame.crs is None:
@@ -160,9 +175,11 @@ def _north_arrow(ax, x_frac: float = 0.94, y_frac: float = 0.88) -> None:
     )
 
 
-def panel_risk_map() -> Path:
+def panel_risk_map(grower: str = "us-soy-panel") -> Path:
+    meta = _panel(grower)
     risk = read_table("field_risk_latest.csv")
-    boundaries = _panel_boundaries()
+    risk = risk[risk["grower"] == grower]
+    boundaries = _panel_boundaries(grower)
     states = _state_layer()
 
     frame = boundaries.merge(risk, on="field_id", how="inner", suffixes=("", "_risk"))
@@ -259,7 +276,8 @@ def panel_risk_map() -> Path:
 
     acres = float(frame["acres"].sum())
     ax.set_title(
-        f"US soybean-belt panel, {year}: supply risk across {len(frame)} fields ({acres:,.0f} ac)",
+        f"US {meta['label'].lower()}-belt panel, {year}: supply risk across "
+        f"{len(frame)} fields ({acres:,.0f} ac)",
         loc="left",
         pad=10,
     )
@@ -332,19 +350,20 @@ def panel_risk_map() -> Path:
     )
 
     ensure_dirs()
-    out = FIGURE_DIR / "panel_risk_map.png"
+    out = FIGURE_DIR / f"{meta['prefix']}panel_risk_map.png"
     fig.savefig(out, dpi=200, bbox_inches="tight", pad_inches=0.12)
     plt.close(fig)
     print(f"wrote {out}")
     return out
 
 
-def season_signal() -> Path:
+def season_signal(grower: str = "us-soy-panel") -> Path:
+    meta = _panel(grower)
     risk = read_table("field_risk.csv")
     board = read_table("field_board.csv")
     # The committed figure is the 100-field panel, not the whole runtime.
-    risk = risk[risk["grower"] == "us-soy-panel"]
-    board = board[board["grower"] == "us-soy-panel"]
+    risk = risk[risk["grower"] == grower]
+    board = board[board["grower"] == grower]
 
     rows = []
     for year, group in risk.groupby("year"):
@@ -448,15 +467,16 @@ def season_signal() -> Path:
     ax.set_axisbelow(True)
 
     fig.suptitle(
-        "Field signal and board, 2021-2025: risk, canopy, water, and price",
+        f"{meta['label']} panel: field signal and board, 2021-2025",
         x=0.01,
+        y=0.995,
         ha="left",
         fontsize=13,
         fontweight="bold",
     )
-    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    fig.tight_layout(rect=(0, 0, 1, 0.965))
     ensure_dirs()
-    out = FIGURE_DIR / "season_signal.png"
+    out = FIGURE_DIR / f"{meta['prefix']}season_signal.png"
     fig.savefig(out, dpi=200, bbox_inches="tight")
     plt.close(fig)
     print(f"wrote {out}")
@@ -588,10 +608,83 @@ def market_board() -> Path:
     return out
 
 
+def panel_compare(output: str = "panel_compare.png") -> Path:
+    """Soybean and corn panels on the same axes, so the two reads are comparable."""
+    risk = read_table("field_risk.csv")
+    risk = risk[risk["grower"].isin(PANELS)]
+    if risk.empty:
+        raise SystemExit("both panels are required for the comparison figure")
+
+    fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.4))
+    for grower, meta in PANELS.items():
+        panel = risk[risk["grower"] == grower]
+        if panel.empty:
+            raise SystemExit(f"{grower} has no risk rows")
+        yearly = pd.DataFrame(
+            [
+                {
+                    "year": int(year),
+                    "risk": float(np.average(g["risk_score"], weights=g["acres"])),
+                    "ndvi": float(np.average(g["ndvi_peak_window"], weights=g["acres"])),
+                }
+                for year, g in panel.groupby("year")
+            ]
+        ).sort_values("year")
+        axes[0].plot(
+            yearly["year"],
+            yearly["risk"],
+            marker="o",
+            color=meta["color"],
+            linewidth=2.2,
+            label=f"{meta['label']} panel",
+        )
+        axes[1].plot(
+            yearly["year"],
+            yearly["ndvi"],
+            marker="o",
+            color=meta["color"],
+            linewidth=2.2,
+            label=f"{meta['label']} panel",
+        )
+
+    axes[0].set_title("Acreage-weighted supply risk")
+    axes[0].set_ylabel("Index (0-100)")
+    axes[0].set_ylim(0, 100)
+    axes[1].set_title("Peak-window canopy vigor (NDVI)")
+    axes[1].set_ylabel("NDVI")
+    axes[1].set_ylim(0.2, 0.9)
+    for ax in axes:
+        ax.set_xlabel("Season")
+        ax.set_xticks(sorted(risk["year"].unique()))
+        ax.grid(color=GRID, zorder=0)
+        ax.set_axisbelow(True)
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.legend(frameon=False, loc="best")
+
+    fig.suptitle(
+        "Soybean and corn panels, 2021-2025: same method, same nine states",
+        x=0.01,
+        y=0.995,
+        ha="left",
+        fontsize=13,
+        fontweight="bold",
+    )
+    fig.tight_layout(rect=(0, 0, 1, 0.955))
+    ensure_dirs()
+    out = FIGURE_DIR / output
+    fig.savefig(out, dpi=200, bbox_inches="tight")
+    plt.close(fig)
+    print(f"wrote {out}")
+    return out
+
+
 def main() -> int:
-    panel_risk_map()
-    season_signal()
+    panel_risk_map("us-soy-panel")
+    season_signal("us-soy-panel")
     market_board()
+    panel_risk_map("us-corn-panel")
+    season_signal("us-corn-panel")
+    panel_compare()
     print(f"\nFigures in {FIGURE_DIR}")
     return 0
 

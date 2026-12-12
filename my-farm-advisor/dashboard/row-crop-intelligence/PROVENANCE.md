@@ -7,7 +7,7 @@ audit trail for every number the app shows.
 
 | Layer | Source | Access | Vintage / window | Notes |
 |---|---|---|---|---|
-| Field boundaries | USDA NASS Crop Sequence Boundaries (CSB), hosted as FIBOA GeoParquet | Keyless remote parquet, row-group pruned | CSB release read 2026-12 | 16.19M field polygons; 40–1,000 acre soybean-labelled fields sampled |
+| Field boundaries | USDA NASS Crop Sequence Boundaries (CSB), hosted as FIBOA GeoParquet | Keyless remote parquet, row-group pruned | CSB release read 2026-12 | 16.19M field polygons; 40–1,000 acre soybean- and corn-labelled fields sampled |
 | County frame | Census TIGER/Line counties via shared geoadmin | Runtime shared layer | 2025 | Used to resolve NASS county names to geometry |
 | Field NDVI | Sentinel-2 L2A scenes, cloud-masked with the scene classification layer | Existing farm pipeline | 2021–2025 seasons | 21-day gap rule; polygon-buffered clip |
 | Field weather | NASA POWER daily data | Existing farm pipeline (zarr store) | 2021–2025, 1 Apr–31 Oct | GDD base 10 °C cap 30 °C |
@@ -18,19 +18,46 @@ audit trail for every number the app shows.
 
 ## Panel design
 
-The panel is a stratified random sample, not a convenience sample:
+Both panels are stratified random samples, not convenience samples, built by
+`scripts/ingest/bootstrap_us_crop_panel.py`:
 
 1. Nine states: IA, IL, IN, MN, MO, NE, OH, SD, WI.
-2. State allocation is proportional to NASS 2025 soybean area planted, using
-   largest-remainder rounding to reach exactly 100 fields.
-3. Within a state, the five counties with the most NASS county soybean area
-   planted form the frame; fields are allocated across them proportionally.
-4. Candidate fields are CSB polygons whose crop label contains "soybean" and
-   whose area is 40–1,000 acres.
-5. Fields are drawn with `numpy` seeded RNG (seed 42), so the panel reproduces.
+2. State allocation is proportional to NASS 2025 area planted for the crop
+   (soybeans for `us-soy-panel`, corn for `us-corn-panel`), using
+   largest-remainder rounding to reach exactly 100 fields. State acres come from
+   the cached `shared/nass/nass_state_annual.csv`, filtered to `unit == ACRES`
+   and `reference_period == YEAR` so forecast vintages and size-group rows do
+   not leak in.
+3. Within a state, the five counties with the most NASS county area planted for
+   the crop form the frame; fields are allocated across them proportionally.
+   County allocation needs `NASS_API_KEY`; a keyless rebuild reuses the soybean
+   panel's county frame instead and records `county_source: panel` in the
+   manifest.
+4. Candidate fields are CSB polygons of 40–1,000 acres. Soybeans matches a
+   label containing "soybean" (double-cropped ground counts); corn requires the
+   exact label `Corn`, so popcorn and sweet corn are excluded.
+5. Fields are drawn with `numpy` seeded RNG (seed 42), so each panel reproduces.
 
 The full draw — allocation, counties, field ids, CSB ids, acreage — is written
-to `growers/us-soy-panel/manifests/panel_sample.json` in the runtime.
+to `growers/<grower>/manifests/panel_sample.json` in the runtime.
+
+The two panels share the nine states, the seasons, the seed, and the size band,
+and the risk and soil formulas are identical. Switching panels in the app is
+therefore a like-for-like comparison; it is still two samples, not a paired
+field experiment.
+
+## Tooling provenance
+
+- **Streamlit.** The dashboard is restyled against the `developing-with-streamlit`
+  agent skill that ships inside Streamlit itself from 1.60 (Apache-2.0, authored
+  by Streamlit). The copy used here was read from the runtime's Streamlit 1.68
+  package (`.agents/skills/developing-with-streamlit`) and installed at
+  `~/.config/opencode/skills/developing-with-streamlit` for harness-wide use.
+  It is an external development dependency, not vendored into this repository.
+  Streamlit's earlier standalone `streamlit/agent-skills` repository is
+  deprecated in favour of the bundled skill.
+- **Figures.** Matplotlib only, with the dashboard palette; no plotting data is
+  recomputed for a figure that the app does not also read.
 
 ## Derived metrics
 
@@ -107,8 +134,16 @@ terrain. The score is inherent soil resilience, not erosion risk.
 All generated data lives under
 `${DATA_PIPELINE_DATA_ROOT}/data-pipeline/`:
 
-- `growers/us-soy-panel/` — boundaries, per-field weather, soil, NDVI, manifests
+- `growers/us-soy-panel/`, `growers/us-corn-panel/` — boundaries, per-field
+  weather, soil, NDVI, manifests
 - `shared/futures/`, `shared/nass/` — market and USDA pulls
 - `dashboard/row-crop-intelligence/` — tables, figures, logs
 
 Only the reviewed figures and documentation are copied into this subtree.
+
+## Figure review
+
+All six gallery PNGs are re-reviewed against the five-point gate in
+`CONTRIBUTING.md` whenever a renderer changes: no empty or half-covered panels,
+field-map frame rules, legend/colorbar semantics, and legibility at README size.
+The verdict is recorded in the commit message.

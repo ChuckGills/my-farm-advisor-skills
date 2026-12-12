@@ -39,21 +39,36 @@ Outputs:
 `NASS_API_KEY` is required for the NASS pull and must never be committed. The
 futures pull is keyless but unofficial; it is continuous front-month only.
 
-## 2. Sample the 100-field panel
+## 2. Sample the two 100-field panels
+
+One sampler builds both panels; `--crop` picks the crop, grower slug, NASS
+commodity, and CSB label filter.
 
 ```bash
-NASS_API_KEY=... "$PY" scripts/ingest/bootstrap_us_soybean_panel.py \
-  --field-count 100 --counties-per-state 5 --workers 4
+NASS_API_KEY=... "$PY" scripts/ingest/bootstrap_us_crop_panel.py \
+  --crop soybean --field-count 100 --counties-per-state 5 --workers 4
+
+NASS_API_KEY=... "$PY" scripts/ingest/bootstrap_us_crop_panel.py \
+  --crop corn --field-count 100 --counties-per-state 5 --workers 4
 ```
 
-This writes one grower (`us-soy-panel`) with one farm per state. Sampling is
-deterministic (seed 42) and documented in
-`growers/us-soy-panel/manifests/panel_sample.json`: state allocation by NASS
-soybean planted acres, top soybean counties per state, then a random draw of
-USDA CSB polygons labelled `Soybeans` between 40 and 1,000 acres.
+Each run writes one grower (`us-soy-panel`, `us-corn-panel`) with one farm per
+state. Sampling is deterministic (seed 42) and documented in the grower's
+`manifests/panel_sample.json`: state allocation by NASS planted acres for the
+crop, top counties per state, then a random draw of USDA CSB polygons between 40
+and 1,000 acres. Corn requires the exact CSB label `Corn` so popcorn and sweet
+corn are excluded; soybeans keeps the substring match so double-cropped ground
+counts.
 
-County candidate scans are cached under `shared/panel_cache/`, so reruns are
-fast and do not re-read the remote GeoParquet.
+State allocation reads the cached `shared/nass/nass_state_annual.csv`, so it
+costs no API calls. County allocation uses Quick Stats and needs
+`NASS_API_KEY`; without a key, `--county-source panel` reuses the soybean
+panel's county frame and records that choice in `panel_sample.json`.
+
+County candidate scans are cached under `shared/panel_cache/` as
+`csb_<crop>_<state>_<fips>.geojson`, so a corn run never silently reuses
+soybean candidates. The original crop-agnostic soybean cache is still read for
+soybeans.
 
 ## 3. Run the farm pipeline per state farm
 
@@ -61,15 +76,17 @@ The panel reuses the canonical farm pipeline in a reduced mode: ingest plus
 NDVI composites, no DEM terrain, no posters, cards, or farm reports.
 
 ```bash
-for state in ia il in mn mo ne oh sd wi; do
-  "$PY" scripts/run_farm_pipeline.py \
-    --grower-slug us-soy-panel \
-    --farm-slug "us-soy-panel-$state" \
-    --farm-name "${state^^} Soybean Panel" \
-    --core-only --skip-dem-terrain \
-    --cdl-latest-year 2025 --cdl-window-years 5 &
+for grower in us-soy-panel us-corn-panel; do
+  for state in ia il in mn mo ne oh sd wi; do
+    "$PY" scripts/run_farm_pipeline.py \
+      --grower-slug "$grower" \
+      --farm-slug "$grower-$state" \
+      --farm-name "${state^^} Panel" \
+      --core-only --skip-dem-terrain \
+      --cdl-latest-year 2025 --cdl-window-years 5 &
+  done
+  wait
 done
-wait
 ```
 
 Expect roughly 10 fields per state farm. Each farm gets boundary files,
@@ -119,9 +136,21 @@ Tables land in `$DATA_PIPELINE_DATA_ROOT/data-pipeline/dashboard/row-crop-intell
 "$PY" scripts/row_crop_intelligence/figures.py
 ```
 
-Writes `panel_risk_map.png`, `season_signal.png`, and `market_board.png` to
-`dashboard/row-crop-intelligence/figures/` in the runtime. Copy the reviewed
-PNGs into this skill subtree explicitly; the runtime is not committed.
+Writes six reviewed PNGs to `dashboard/row-crop-intelligence/figures/` in the
+runtime:
+
+| File | Contents |
+|---|---|
+| `panel_risk_map.png` | soybean panel risk map |
+| `season_signal.png` | soybean panel season signal and board |
+| `corn_panel_risk_map.png` | corn panel risk map |
+| `corn_season_signal.png` | corn panel season signal and board |
+| `panel_compare.png` | both panels on shared risk and NDVI axes |
+| `market_board.png` | national board, ratio, and crush |
+
+Copy the reviewed PNGs into this skill subtree explicitly; the runtime is not
+committed. Each render is re-reviewed against the five-point figure gate before
+it lands in Git.
 
 ## 6. Launch the dashboard
 
@@ -129,15 +158,21 @@ From the repository checkout, with the runtime exported:
 
 ```bash
 export DATA_PIPELINE_DATA_ROOT=/absolute/path/to/my-farm-advisor-runtime
-streamlit run my-farm-advisor/dashboard/row-crop-intelligence/app/app.py
+cd my-farm-advisor/dashboard/row-crop-intelligence/app
+streamlit run app.py
 ```
 
-Or with the runtime interpreter:
+With the runtime interpreter:
 
 ```bash
-"$DATA_PIPELINE_DATA_ROOT/data-pipeline/.venv/bin/streamlit" run \
-  my-farm-advisor/dashboard/row-crop-intelligence/app/app.py
+export DATA_PIPELINE_DATA_ROOT=/absolute/path/to/my-farm-advisor-runtime
+cd my-farm-advisor/dashboard/row-crop-intelligence/app
+"$DATA_PIPELINE_DATA_ROOT/data-pipeline/.venv/bin/streamlit" run app.py
 ```
+
+Launch from `app/` so Streamlit picks up `.streamlit/config.toml`; that file is
+the dashboard theme, and running from the repo root silently falls back to the
+default theme.
 
 The app is a read-only viewer over the tables above. It does not download data
 and does not recompute analytics; if a table is missing it tells you which

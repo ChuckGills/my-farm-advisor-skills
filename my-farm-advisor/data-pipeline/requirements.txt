@@ -28,7 +28,7 @@ seaborn>=0.13
 contextily>=1.6
 
 # Row Crop Intelligence dashboard (Streamlit app in dashboard/row-crop-intelligence)
-streamlit>=1.40
+streamlit>=1.60  # native alt=, horizontal containers, bundled developing-with-streamlit skill
 plotly>=5.20
 pydeck>=0.9
 

@@ -175,9 +175,17 @@ def _field_board(panel: pd.DataFrame, board: pd.DataFrame) -> pd.DataFrame:
     """Acreage-weighted field signal per crop-year next to that season's board move."""
     crop_map = {"Corn": "ZC=F", "Soybeans": "ZS=F", "Wheat": "ZW=F"}
     rows = []
-    # Group by grower too: the dashboard shows one grower's physical signal
-    # against the board, not a blend of every farm in the runtime.
-    for (grower, crop, year), group in panel.groupby(["grower", "crop", "year"]):
+    # A panel is a fixed set of fields, so a given season's CDL label may be a
+    # rotation crop. Compare the whole panel to its own crop's board each year
+    # and label the row with the grower's dominant label; grouping by the
+    # season label instead split one panel into 10-field rotation slivers.
+    grower_crop = (
+        panel.groupby("grower")["crop"]
+        .agg(lambda values: values.mode().iloc[0] if not values.mode().empty else None)
+        .to_dict()
+    )
+    for (grower, year), group in panel.groupby(["grower", "year"]):
+        crop = grower_crop.get(grower)
         symbol = crop_map.get(crop)
         if symbol is None:
             continue
@@ -215,7 +223,9 @@ def _field_board(panel: pd.DataFrame, board: pd.DataFrame) -> pd.DataFrame:
     frame = pd.DataFrame(rows)
     if frame.empty:
         return frame
-    frame["signal_direction"] = np.where(frame["field_vigor_percentile"] >= 50, "above median", "below median")
+    frame["signal_direction"] = np.where(
+        frame["field_vigor_percentile"] >= 50, "above median", "below median"
+    )
     frame["board_direction"] = np.where(frame["season_change_pct"] >= 0, "higher", "lower")
     frame["divergence"] = (
         (frame["signal_direction"] == "below median") & (frame["board_direction"] == "higher")
