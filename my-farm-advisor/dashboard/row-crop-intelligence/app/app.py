@@ -213,7 +213,9 @@ def kpi(
 
 
 def fmt_int(value: float) -> str:
-    return f"{value:,.0f}"
+    # Summed float acres carry noise (10,434.500000000002); trim it first so the
+    # card agrees with the figure titles and the write-up at half-acre boundaries.
+    return f"{round(value, 6):,.0f}"
 
 
 def overview(panel: pd.DataFrame, risk: pd.DataFrame, grower: str, year: int) -> None:
